@@ -1,4 +1,4 @@
-# AI interview platform
+# PrepPilot
 
 Practise coding interviews with an AI interviewer that follows your code, asks questions and gives
 hints without giving away the answer.

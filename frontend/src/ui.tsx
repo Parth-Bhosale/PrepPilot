@@ -28,7 +28,7 @@ export function Brand({ link = true }: { link?: boolean }) {
         <path className="bubble" d="M4 1h20a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H12l-6 4.5V19H4a3 3 0 0 1-3-3V4a3 3 0 0 1 3-3z" />
         <path className="caret" d="m8 6 4 4-4 4M15 14h5" />
       </svg>
-      Interview practice
+      PrepPilot
     </Tag>
   );
 }

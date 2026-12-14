@@ -12,7 +12,7 @@ A change to `contracts/api.md` gets its own pull request, approved by everyone i
 
 ## Run it locally
 
-From `ai-interview-platform`, in two terminals:
+From the repository root, in two terminals:
 
 ```powershell
 npm --prefix mock-server start
