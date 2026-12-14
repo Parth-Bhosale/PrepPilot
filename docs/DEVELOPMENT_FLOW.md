@@ -1,0 +1,117 @@
+# Development flow
+
+## Daily loop
+
+1. Pull `main` and create a branch, for example `parth/chat-panel`.
+2. Build against the mock server. No AWS account or teammate is needed.
+3. Run the tests.
+4. Open a small pull request. Riddhi reviews Parth's, and Parth reviews Riddhi's.
+5. Merge, deploy to the shared dev stack, and check it there.
+
+A change to `contracts/api.md` gets its own pull request, approved by everyone it affects, before the code.
+
+## Run it locally
+
+From `ai-interview-platform`, in two terminals:
+
+```powershell
+npm --prefix mock-server start
+```
+
+```powershell
+npm --prefix frontend run dev
+```
+
+Open http://localhost:5173. After a fresh clone, first run `npm --prefix mock-server ci` and `npm --prefix frontend ci`.
+
+In the mock server:
+
+- Code is **not** executed. Tests pass if the code contains `print`, `System.out` or `cout`.
+- "Hard" shows the generating screen for 5 seconds.
+- "hint", "stuck" or "help" in a message uses a hint.
+- `curl.exe -X POST http://localhost:8787/dev/drop` cuts the connection, to test reconnecting.
+
+## Test
+
+```powershell
+npm --prefix frontend test
+```
+
+```powershell
+npm --prefix frontend run build
+```
+
+(The build needs `frontend/.env.production`; see below.)
+
+```powershell
+cd backend; .venv\Scripts\python -m pytest -q; .venv\Scripts\cfn-lint ../infra/template.yaml; cd ..
+```
+
+After a fresh clone, create the environment with `python -m venv backend/.venv` and
+`backend\.venv\Scripts\python -m pip install -r backend/requirements-dev.txt`.
+
+## Deploy
+
+Needs the AWS SAM CLI. The template creates billable resources.
+
+```powershell
+sam build --template infra/template.yaml
+```
+
+```powershell
+sam deploy --guided --stack-name interview-realtime-dev --capabilities CAPABILITY_IAM
+```
+
+The first deploy can leave every integration parameter empty. It creates a development table, and chat
+and Run answer "not connected yet". Redeploy with these as teammates finish:
+
+| Parameter | From |
+|---|---|
+| `TeamTableName`, `TeamTableStreamArn` | Pragya |
+| `RunQueueName` | Aditya |
+| `AgentFunctionName` | Riddhi |
+
+If the team picks CDK, this template can be included with `CfnInclude` instead of being rewritten.
+
+For the website, copy `frontend/.env.production.example` to `frontend/.env.production`, fill it in from the
+stack outputs, then run the following with your own values:
+
+```powershell
+npm --prefix frontend run build
+```
+
+```powershell
+aws s3 sync frontend/dist s3://SITE_BUCKET_NAME --delete
+```
+
+```powershell
+aws cloudfront create-invalidation --distribution-id DISTRIBUTION_ID --paths "/*"
+```
+
+Teammates need these outputs: `UserPoolArn` (Pragya), `PushEndpoint` and `ConnectionsTableName` (Pragya and Riddhi).
+
+## Parth's checklist
+
+**1. Foundations**
+- [x] React, Monaco, sign-in screens
+- [x] WebSocket connect, authorizer, connection table, heartbeat, reconnect
+- [x] Template for S3, CloudFront, Cognito and the WebSocket API
+- [ ] Contract agreed by all four people
+- [ ] First deploy; sign up with a real email and connect
+
+**2. Core services**
+- [x] Setup, chat, snapshots and Run button against mocks
+- [ ] Connected to Pragya's table and REST API
+- [ ] Connected to Aditya's queue
+- [ ] Connected to Riddhi's agent
+
+**3. Integration**
+- [x] Report and replay page against mocks
+- [ ] Full interview on AWS in Python, Java and C++
+- [ ] Refresh, lost Wi-Fi, two tabs, expired timer, another user's session ID
+- [ ] Hidden test inputs never appear in the browser's network tab
+
+**4. Polish and demo**
+- [ ] Report section and demo script
+- [ ] Password reset screen
+- [ ] Voice, only if everything above is done (`EnableVoice` prepares the AWS side)

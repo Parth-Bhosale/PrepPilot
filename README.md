@@ -1,0 +1,44 @@
+# AI interview platform
+
+Practise coding interviews with an AI interviewer that follows your code, asks questions and gives
+hints without giving away the answer.
+
+## Run it
+
+You need Node.js 22 or newer. No AWS account is needed: a mock server stands in for the backend.
+
+```
+npm --prefix mock-server ci
+npm --prefix frontend ci
+```
+
+Then, in two terminals:
+
+```
+npm --prefix mock-server start
+npm --prefix frontend run dev
+```
+
+Open http://localhost:5173 and sign in with any email and password.
+
+## What is here
+
+| Folder | Contents | Owner |
+|---|---|---|
+| `contracts/` | Messages and data shared by everyone. **Read this first** | All |
+| `frontend/` | React and Monaco app | Parth |
+| `backend/` | WebSocket Lambdas (Python) and tests | Parth |
+| `infra/` | SAM template: S3, CloudFront, Cognito, WebSocket API | Parth, Aditya |
+| `mock-server/` | Local stand-in for the rest of the system | Parth |
+| `docs/` | Development flow and checklist | All |
+
+The question pipeline (Pragya), interviewer agent (Riddhi) and code runners (Aditya) are not in the
+repository yet. Add each one as its own top-level folder.
+
+## Working together
+
+1. Read [contracts/api.md](contracts/api.md). It is a draft: comment on anything that does not fit your part.
+2. Work on a branch and open a pull request. Do not push to `main` directly.
+3. Never commit AWS keys or `.env` files.
+
+Tests, deployment and review pairs are in [docs/DEVELOPMENT_FLOW.md](docs/DEVELOPMENT_FLOW.md).
