@@ -90,5 +90,28 @@ TABLE=$(aws cloudformation describe-stack-resource --region $REGION --stack-name
 Outputs for the others: `RunQueueName` and `RunQueueArn` (Parth, and Riddhi's `run_tests`), `ValidationQueueUrl`
 and `ValidationQueueArn` (Pragya's state machine). Worker logs are in the `LogGroupName` output.
 
-To pause, deploy with `WarmWorkers=0`: Run then waits, but the endpoints still cost money.
 To stop all cost, delete the stack: `aws cloudformation delete-stack --region $REGION --stack-name $STACK`.
+
+## Scaling
+
+`WarmWorkers` (0 or 1) workers stay up when idle, and up to `MaxWorkers` (default 4) run when work backs up.
+
+- **Out:** when a run or validation has waited over 30 s, one worker is added (two if it has waited over 2 minutes),
+  at most once a minute. A new worker takes about 1 to 2 minutes to start, mostly pulling the 1 GB image.
+- **In:** after both queues have been empty for 10 minutes, one worker is removed, every 5 minutes, down to
+  `WarmWorkers`. A stopped worker finishes the job in hand first.
+- With `WarmWorkers=0` nothing runs while idle (saves about $9 a month), and the first run after a quiet spell waits
+  about 2 minutes. The endpoints still cost money.
+
+## Alarms and dashboard
+
+Set `AlarmEmail` to get alarm emails (confirm the subscription email AWS sends); more people can subscribe to the
+`AlarmTopicArn` output. The `DashboardUrl` output shows the queues, run times (p50/p95), worker CPU and memory, and problems.
+
+| Alarm | Fires when | Usually means |
+|---|---|---|
+| Dead letter | A message reaches a dead-letter queue | A worker crashed on it 5 times (not a candidate's bad code, which the worker handles) |
+| Runs waiting | A run has waited over 2 minutes, twice in a row | No worker is running, scaling is stuck, or `MaxWorkers` is too low |
+| Worker errors | 3 or more `ERROR` log lines in 5 minutes | Look in the `LogGroupName` log group |
+
+Run times come from the worker's `job done` log lines (receive to result), so they need no extra code.
