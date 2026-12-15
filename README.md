@@ -29,11 +29,11 @@ Open http://localhost:5173 and sign in with any email and password.
 | `frontend/` | React and Monaco app | Parth |
 | `backend/` | WebSocket Lambdas (Python) and tests | Parth |
 | `infra/` | SAM template: S3, CloudFront, Cognito, WebSocket API | Parth, Aditya |
+| `runner/` | Code runner: sandbox, test harness, worker image | Aditya |
 | `mock-server/` | Local stand-in for the rest of the system | Parth |
 | `docs/` | Development flow and checklist | All |
 
-The question pipeline (Pragya), interviewer agent (Riddhi) and code runners (Aditya) are not in the
-repository yet. Add each one as its own top-level folder.
+The question pipeline (Pragya) and interviewer agent (Riddhi) are not in the repository yet. Add each one as its own top-level folder.
 
 ## Working together
 
