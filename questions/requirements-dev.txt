@@ -1,0 +1,5 @@
+-r src/requirements.txt
+boto3
+moto[dynamodb,sqs,s3,stepfunctions,iam]
+pytest
+cfn-lint

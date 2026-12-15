@@ -31,14 +31,15 @@ Give each parameter an empty default when you can, and turn the feature off whil
 
 | Value | Output of | Parameter in |
 |---|---|---|
-| Team table name and stream ARN | questions (for now `DevTeamTable` in realtime) | realtime, runner, agent |
+| `TeamTableName`, `TeamTableStreamArn` | questions | realtime, runner, agent |
 | `RunQueueName`, `RunQueueArn` | runner | realtime (Run button), agent (`run_tests`) |
 | `ValidationQueueUrl`, `ValidationQueueArn` | runner | questions (state machine) |
 | `AgentFunctionName` | agent | realtime |
 | `PushEndpoint`, `ConnectionsTableName` | realtime | agent, questions (pushing `question_ready`, `session_ended`) |
 | `UserPoolArn` | realtime | questions (REST authorizer) |
 
-**Deploy order** on a fresh account: realtime (creates the development table) → runner → questions → agent →
+**Deploy order** on a fresh account: questions (creates the team table) → realtime and runner with `TeamTableName`
+→ questions again with the validation queue, `PushEndpoint`, `ConnectionsTableName` and `UserPoolArn` → agent →
 realtime again with `RunQueueName` and `AgentFunctionName` set. After that, only redeploy what changed.
 
 ## IAM rules
@@ -55,7 +56,8 @@ realtime again with `RunQueueName` and `AgentFunctionName` set. After that, only
    |---|---|---|---|
    | `SESSION#` | Session, question copy, code, chat, runs, hints | realtime, agent, questions, scoring | realtime, agent, questions, runner (runs only) |
    | `QUESTION#` | Question bank, **hidden tests** (`SK = TESTS`) | **runner and question pipeline only** | question pipeline |
-   | `USER#` (if used) | Questions a user has seen | questions | questions |
+   | `BANK#` | Bank index per topic and difficulty | questions | questions |
+   | `USER#` | Questions a user has seen, past scores | questions | questions |
 
    **This is a leak prevention layer:** the agent never needs `QUESTION#` items, because the session's `QUESTION`
    item has what the agent may see. If the agent's role can't read `QUESTION#`, no prompt can make it reveal a hidden test.

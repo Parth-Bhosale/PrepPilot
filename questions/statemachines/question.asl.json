@@ -1,0 +1,89 @@
+{
+  "Comment": "Generate one question, validate its reference solution on the runner, and store it. Input: {topic, difficulty, source, sessionId?}",
+  "StartAt": "Init",
+  "States": {
+    "Init": {
+      "Type": "Pass",
+      "Result": {"count": 0, "cause": ""},
+      "ResultPath": "$.retry",
+      "Next": "Generate"
+    },
+    "Generate": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${GeneratorFunctionArn}",
+        "Payload": {"topic.$": "$.topic", "difficulty.$": "$.difficulty", "lastError.$": "$.retry.cause"}
+      },
+      "ResultSelector": {"question.$": "$.Payload"},
+      "ResultPath": "$.gen",
+      "TimeoutSeconds": 300,
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 5, "MaxAttempts": 3, "BackoffRate": 2
+        }
+      ],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.lastError", "Next": "CountFailure"}],
+      "Next": "Validate"
+    },
+    "Validate": {
+      "Type": "Task",
+      "Comment": "The runner runs the reference solution on every test and answers with the task token (contracts/api.md).",
+      "Resource": "arn:aws:states:::sqs:sendMessage.waitForTaskToken",
+      "Parameters": {
+        "QueueUrl": "${ValidationQueueUrl}",
+        "MessageBody": {
+          "kind": "validate",
+          "taskToken.$": "$$.Task.Token",
+          "language": "python",
+          "code.$": "$.gen.question.referenceSolution",
+          "tests.$": "$.gen.question.tests"
+        }
+      },
+      "TimeoutSeconds": 120,
+      "ResultPath": "$.validation",
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.lastError", "Next": "CountFailure"}],
+      "Next": "Store"
+    },
+    "Store": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${PipelineStoreFunctionArn}", "Payload.$": "$"},
+      "ResultSelector": {"questionId.$": "$.Payload.questionId", "delivered.$": "$.Payload.delivered"},
+      "ResultPath": "$.stored",
+      "Retry": [{"ErrorEquals": ["States.ALL"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.lastError", "Next": "GenerationFailed"}],
+      "Next": "Done"
+    },
+    "Done": {
+      "Type": "Pass",
+      "Parameters": {"questionId.$": "$.stored.questionId", "delivered.$": "$.stored.delivered"},
+      "End": true
+    },
+    "CountFailure": {
+      "Type": "Pass",
+      "Comment": "The reason goes back to the generator, so the next attempt can avoid it.",
+      "Parameters": {"count.$": "States.MathAdd($.retry.count, 1)", "cause.$": "States.JsonToString($.lastError)"},
+      "ResultPath": "$.retry",
+      "Next": "TryAgain"
+    },
+    "TryAgain": {
+      "Type": "Choice",
+      "Choices": [{"Variable": "$.retry.count", "NumericLessThan": 3, "Next": "Generate"}],
+      "Default": "GenerationFailed"
+    },
+    "GenerationFailed": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${PipelineFailedFunctionArn}",
+        "Payload.$": "$"
+      },
+      "ResultPath": null,
+      "Retry": [{"ErrorEquals": ["States.ALL"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Next": "Failed"
+    },
+    "Failed": {"Type": "Fail", "Error": "GenerationFailed", "Cause": "Every attempt to generate a valid question failed."}
+  }
+}
