@@ -10,3 +10,4 @@ samconfig.toml
 .env.production
 .env.*.local
 *.log
+loadtest-*.json
