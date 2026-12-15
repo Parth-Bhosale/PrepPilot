@@ -28,7 +28,7 @@ Open http://localhost:5173 and sign in with any email and password.
 | `contracts/` | Messages and data shared by everyone. **Read this first** | All |
 | `frontend/` | React and Monaco app | Parth |
 | `backend/` | WebSocket Lambdas (Python) and tests | Parth |
-| `infra/` | SAM template: S3, CloudFront, Cognito, WebSocket API | Parth, Aditya |
+| `infra/` | One stack per part (realtime, runner, ...) and an example to copy | Each owner; conventions Aditya |
 | `runner/` | Code runner: sandbox, test harness, worker image | Aditya |
 | `mock-server/` | Local stand-in for the rest of the system | Parth |
 | `docs/` | Development flow and checklist | All |
@@ -42,3 +42,4 @@ The question pipeline (Pragya) and interviewer agent (Riddhi) are not in the rep
 3. Never commit AWS keys or `.env` files.
 
 Tests, deployment and review pairs are in [docs/DEVELOPMENT_FLOW.md](docs/DEVELOPMENT_FLOW.md).
+Stacks, passing values between them and IAM rules are in [docs/INFRA.md](docs/INFRA.md).

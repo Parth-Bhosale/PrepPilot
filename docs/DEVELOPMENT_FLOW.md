@@ -52,6 +52,9 @@ After a fresh clone, create the environment with `python -m venv backend/.venv` 
 
 ## Deploy
 
+Each part has its own stack. How stacks pass values to each other, the deploy order and the IAM rules are in
+[INFRA.md](INFRA.md). This section deploys Parth's realtime stack.
+
 Needs the AWS SAM CLI. The template creates billable resources.
 
 ```powershell
