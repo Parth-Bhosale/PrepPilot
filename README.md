@@ -30,10 +30,12 @@ Open http://localhost:5173 and sign in with any email and password.
 | `backend/` | WebSocket Lambdas (Python) and tests | Parth |
 | `infra/` | One stack per part (realtime, runner, ...) and an example to copy | Each owner; conventions Aditya |
 | `runner/` | Code runner: sandbox, test harness, worker image | Aditya |
+| `questions/` | Question generator, bank, Session Manager REST API and Scoring | Pragya |
 | `mock-server/` | Local stand-in for the rest of the system | Parth |
-| `docs/` | Development flow and checklist | All |
+| `docs/` | Architecture, development flow, infrastructure conventions | All |
 
-The question pipeline (Pragya) and interviewer agent (Riddhi) are not in the repository yet. Add each one as its own top-level folder.
+The interviewer agent (Riddhi) is not in the repository yet. Add it as its own top-level folder.
+How the parts fit together: [docs/architecture.md](docs/architecture.md).
 
 ## Working together
 
