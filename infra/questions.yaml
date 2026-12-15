@@ -2,7 +2,13 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >-
   Pragya's part: the team table, the question pipeline (generate with Claude on Bedrock, validate on the runner,
-  store in the bank), seeding and refill. See contracts/api.md and docs/INFRA.md.
+  store in the bank), seeding and refill, the Session Manager REST API and Scoring.
+  See contracts/api.md and docs/INFRA.md.
+
+Metadata:
+  # The SAM transform wraps the API permissions of the conditional SessionFunction in Fn::If,
+  # which cfn-lint reports as unreachable. Those generated resources are not in this file.
+  cfn-lint: {config: {ignore_checks: [W1028]}}
 
 Parameters:
   Env:
@@ -25,6 +31,22 @@ Parameters:
     Type: String
     Default: ""
     Description: ConnectionsTableName output of the realtime stack.
+  UserPoolArn:
+    Type: String
+    Default: ""
+    Description: UserPoolArn output of the realtime stack. Empty leaves out the REST API.
+  RunQueueUrl:
+    Type: String
+    Default: ""
+    Description: RunQueueUrl output of the runner stack, for the final run Scoring makes. Empty scores from earlier runs.
+  RunQueueArn:
+    Type: String
+    Default: ""
+    Description: RunQueueArn output of the runner stack.
+  AllowedOrigins:
+    Type: String
+    Default: http://localhost:5173
+    Description: Comma separated browser origins for CORS; add the SiteUrl output of the realtime stack.
   ModelId:
     Type: String
     Default: anthropic.claude-opus-5-5
@@ -36,6 +58,8 @@ Parameters:
 
 Conditions:
   HasValidation: !And [!Not [!Equals [!Ref ValidationQueueUrl, ""]], !Not [!Equals [!Ref ValidationQueueArn, ""]]]
+  HasApi: !Not [!Equals [!Ref UserPoolArn, ""]]
+  HasRunQueue: !And [!Not [!Equals [!Ref RunQueueUrl, ""]], !Not [!Equals [!Ref RunQueueArn, ""]]]
   HasPush: !And [!Not [!Equals [!Ref PushEndpoint, ""]], !Not [!Equals [!Ref ConnectionsTableName, ""]]]
 
 Globals:
@@ -93,8 +117,24 @@ Resources:
     Properties:
       Description: Saves a validated question to the bank and hands it to a waiting session.
       Handler: pipeline.store
+      Environment:
+        Variables:
+          END_FUNCTION_ARN: !If [HasApi, !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:interview-sessions-${Env}", ""]
+          SCHEDULER_ROLE_ARN: !If [HasApi, !GetAtt SchedulerRole.Arn, ""]
       Policies:
         - Statement:
+            - !If
+              - HasApi
+              - Effect: Allow
+                Action: scheduler:CreateSchedule
+                Resource: !Sub "arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/end-*"
+              - !Ref AWS::NoValue
+            - !If
+              - HasApi
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt SchedulerRole.Arn
+              - !Ref AWS::NoValue
             - Effect: Allow
               Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:ConditionCheckItem]
               Resource: !GetAtt TeamTable.Arn
@@ -234,6 +274,268 @@ Resources:
               Action: [events:PutTargets, events:PutRule, events:DescribeRule]
               Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/StepFunctionsGetEventsForStepFunctionsExecutionRule"
 
+  # --- Session Manager (REST) ---
+  SessionApi:
+    Type: AWS::Serverless::Api
+    Condition: HasApi
+    Properties:
+      StageName: prod
+      Cors:
+        AllowMethods: "'GET,POST,OPTIONS'"
+        AllowHeaders: "'Authorization,Content-Type'"
+        AllowOrigin: "'*'"  # preflight only; real responses echo an origin from AllowedOrigins
+      Auth:
+        DefaultAuthorizer: CognitoAuth
+        AddDefaultAuthorizerToCorsPreflight: false
+        Authorizers:
+          CognitoAuth:
+            UserPoolArn: !Ref UserPoolArn
+            Identity: {Header: Authorization}
+      GatewayResponses:
+        DEFAULT_4XX:
+          ResponseParameters:
+            Headers: {Access-Control-Allow-Origin: "'*'"}
+        DEFAULT_5XX:
+          ResponseParameters:
+            Headers: {Access-Control-Allow-Origin: "'*'"}
+      MethodSettings:
+        - {ResourcePath: "/*", HttpMethod: "*", ThrottlingBurstLimit: 20, ThrottlingRateLimit: 10}
+
+  SessionFunction:
+    Type: AWS::Serverless::Function
+    Condition: HasApi
+    Properties:
+      FunctionName: !Sub "interview-sessions-${Env}"
+      Description: Session Manager REST API, and the scheduled end at endsAt.
+      Handler: sessions_api.handler
+      Environment:
+        Variables:
+          ALLOWED_ORIGINS: !Ref AllowedOrigins
+          END_FUNCTION_ARN: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:interview-sessions-${Env}"
+          SCHEDULER_ROLE_ARN: !GetAtt SchedulerRole.Arn
+          REPORTS_BUCKET: !Ref ReportsBucket
+          QUESTION_MACHINE_ARN: !If [HasValidation, !Ref QuestionMachine, ""]
+          SEED_MACHINE_ARN: !If [HasValidation, !Ref SeedMachine, ""]
+          SCORING_MACHINE_ARN: !Ref ScoringMachine
+      Events:
+        Create:
+          Type: Api
+          Properties: {RestApiId: !Ref SessionApi, Path: /sessions, Method: post}
+        End:
+          Type: Api
+          Properties: {RestApiId: !Ref SessionApi, Path: "/sessions/{id}/end", Method: post}
+        Report:
+          Type: Api
+          Properties: {RestApiId: !Ref SessionApi, Path: "/sessions/{id}/report", Method: get}
+      Policies:
+        - Statement:
+            # Reads QUESTION# META to copy the browser-safe fields; never the TESTS item.
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:ConditionCheckItem]
+              Resource: !GetAtt TeamTable.Arn
+              Condition:
+                ForAllValues:StringLike: {dynamodb:LeadingKeys: ["SESSION#*", "USER#*", "BANK#*", "QUESTION#*"]}
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub "${ReportsBucket.Arn}/reports/*"
+            - Effect: Allow
+              Action: states:StartExecution
+              Resource:
+                - !Ref ScoringMachine
+                - !If [HasValidation, !Ref QuestionMachine, !Ref AWS::NoValue]
+                - !If [HasValidation, !Ref SeedMachine, !Ref AWS::NoValue]
+            - Effect: Allow
+              Action: [scheduler:CreateSchedule, scheduler:DeleteSchedule]
+              Resource: !Sub "arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/end-*"
+            - Effect: Allow
+              Action: iam:PassRole
+              Resource: !GetAtt SchedulerRole.Arn
+            - !If
+              - HasPush
+              - Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ConnectionsTableName}"
+              - !Ref AWS::NoValue
+            - !If
+              - HasPush
+              - Effect: Allow
+                Action: execute-api:ManageConnections
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*/POST/@connections/*"
+                  - ApiId: !Select [0, !Split [".", !Select [1, !Split ["https://", !Ref PushEndpoint]]]]
+              - !Ref AWS::NoValue
+
+  # EventBridge Scheduler ends a session at endsAt if the page was closed.
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Condition: HasApi
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: scheduler.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
+      Policies:
+        - PolicyName: end-session
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:interview-sessions-${Env}"
+
+  # --- Scoring ---
+  ReportsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      OwnershipControls:
+        Rules: [{ObjectOwnership: BucketOwnerEnforced}]
+
+  ReportsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ReportsBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: HttpsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt ReportsBucket.Arn, !Sub "${ReportsBucket.Arn}/*"]
+            Condition: {Bool: {aws:SecureTransport: false}}
+
+  StartFinalRunFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Queues the last saved code against every test.
+      Handler: scoring.start_final_run
+      Environment:
+        Variables:
+          RUN_QUEUE_URL: !If [HasRunQueue, !Ref RunQueueUrl, ""]
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem]
+              Resource: !GetAtt TeamTable.Arn
+              Condition:
+                ForAllValues:StringLike: {dynamodb:LeadingKeys: ["SESSION#*"]}
+            - !If
+              - HasRunQueue
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !Ref RunQueueArn
+              - !Ref AWS::NoValue
+
+  CheckRunFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Says whether the final run has finished.
+      Handler: scoring.check_run
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt TeamTable.Arn
+              Condition:
+                ForAllValues:StringLike: {dynamodb:LeadingKeys: ["SESSION#*"]}
+
+  ScoreFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Scores a session and writes its report.
+      Handler: scoring.score
+      Timeout: 300
+      MemorySize: 512
+      Environment:
+        Variables:
+          REPORTS_BUCKET: !Ref ReportsBucket
+      Policies:
+        - Statement:
+            # QUESTION# for the reference runtimes in META; the code never reads TESTS.
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem]
+              Resource: !GetAtt TeamTable.Arn
+              Condition:
+                ForAllValues:StringLike: {dynamodb:LeadingKeys: ["SESSION#*", "QUESTION#*", "USER#*"]}
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: [!Sub "${ReportsBucket.Arn}/reports/*", !Sub "${ReportsBucket.Arn}/code/*"]
+            - Effect: Allow
+              Action: bedrock-mantle:CreateInference
+              Resource: !Sub "arn:${AWS::Partition}:bedrock-mantle:${AWS::Region}:${AWS::AccountId}:project/default"
+
+  MarkFailedFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Marks a report as failed so the page stops waiting.
+      Handler: scoring.mark_failed
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt TeamTable.Arn
+              Condition:
+                ForAllValues:StringLike: {dynamodb:LeadingKeys: ["SESSION#*"]}
+
+  ScoringMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub "interview-scoring-${Env}"
+      DefinitionUri: ../questions/statemachines/scoring.asl.json
+      DefinitionSubstitutions:
+        StartFinalRunFunctionArn: !GetAtt StartFinalRunFunction.Arn
+        CheckRunFunctionArn: !GetAtt CheckRunFunction.Arn
+        ScoreFunctionArn: !GetAtt ScoreFunction.Arn
+        MarkFailedFunctionArn: !GetAtt MarkFailedFunction.Arn
+      Logging:
+        Level: ERROR
+        IncludeExecutionData: false
+        Destinations:
+          - CloudWatchLogsLogGroup: {LogGroupArn: !GetAtt StateMachineLogs.Arn}
+      Policies:
+        - LambdaInvokePolicy: {FunctionName: !Ref StartFinalRunFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref CheckRunFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref ScoreFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref MarkFailedFunction}
+        - Statement:
+            # Step Functions log delivery: these actions take no resource, so "*" is required.
+            - Effect: Allow
+              Action: [logs:CreateLogDelivery, logs:GetLogDelivery, logs:UpdateLogDelivery, logs:DeleteLogDelivery,
+                       logs:ListLogDeliveries, logs:PutResourcePolicy, logs:DescribeResourcePolicies,
+                       logs:DescribeLogGroups]
+              Resource: "*"
+
+  SessionFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: HasApi
+    Properties: {LogGroupName: !Sub "/aws/lambda/interview-sessions-${Env}", RetentionInDays: 14}
+  StartFinalRunFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/aws/lambda/${StartFinalRunFunction}", RetentionInDays: 14}
+  CheckRunFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/aws/lambda/${CheckRunFunction}", RetentionInDays: 14}
+  ScoreFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/aws/lambda/${ScoreFunction}", RetentionInDays: 14}
+  MarkFailedFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/aws/lambda/${MarkFailedFunction}", RetentionInDays: 14}
+
   StateMachineLogs:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -249,6 +551,14 @@ Outputs:
   TeamTableStreamArn:
     Value: !GetAtt TeamTable.StreamArn
     Description: TeamTableStreamArn parameter of the realtime stack (run results)
+  ApiUrl:
+    Condition: HasApi
+    Value: !Sub "https://${SessionApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+    Description: VITE_REST_URL of the frontend
+  ReportsBucketName:
+    Value: !Ref ReportsBucket
+  ScoringMachineArn:
+    Value: !Ref ScoringMachine
   QuestionMachineArn:
     Condition: HasValidation
     Value: !Ref QuestionMachine

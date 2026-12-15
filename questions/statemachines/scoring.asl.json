@@ -1,0 +1,70 @@
+{
+  "Comment": "Score an ended session. Input: {sessionId}",
+  "StartAt": "StartFinalRun",
+  "States": {
+    "StartFinalRun": {
+      "Type": "Task",
+      "Comment": "Run the last saved code against every test, visible and hidden.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${StartFinalRunFunctionArn}", "Payload.$": "$"},
+      "ResultSelector": {"sessionId.$": "$.Payload.sessionId", "runId.$": "$.Payload.runId", "polls": 0},
+      "Retry": [{"ErrorEquals": ["States.ALL"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": null, "Next": "ScoreWithoutFinalRun"}],
+      "Next": "HasRun"
+    },
+    "ScoreWithoutFinalRun": {
+      "Type": "Pass",
+      "Parameters": {"sessionId.$": "$.sessionId", "runId": null, "polls": 0},
+      "Next": "Score"
+    },
+    "HasRun": {
+      "Type": "Choice",
+      "Choices": [{"Variable": "$.runId", "IsNull": true, "Next": "Score"}],
+      "Default": "WaitForRun"
+    },
+    "WaitForRun": {"Type": "Wait", "Seconds": 5, "Next": "CheckRun"},
+    "CheckRun": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${CheckRunFunctionArn}", "Payload": {"sessionId.$": "$.sessionId", "runId.$": "$.runId"}},
+      "ResultSelector": {"done.$": "$.Payload.done"},
+      "ResultPath": "$.check",
+      "Retry": [{"ErrorEquals": ["States.ALL"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Next": "CountPoll"
+    },
+    "CountPoll": {
+      "Type": "Pass",
+      "Parameters": {"sessionId.$": "$.sessionId", "runId.$": "$.runId", "done.$": "$.check.done",
+                     "polls.$": "States.MathAdd($.polls, 1)"},
+      "Next": "RunDone"
+    },
+    "RunDone": {
+      "Type": "Choice",
+      "Comment": "Up to 3 minutes: a worker may have to start first. After that, score from the last earlier run.",
+      "Choices": [
+        {"Variable": "$.done", "BooleanEquals": true, "Next": "Score"},
+        {"Variable": "$.polls", "NumericGreaterThanEquals": 36, "Next": "Score"}
+      ],
+      "Default": "WaitForRun"
+    },
+    "Score": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${ScoreFunctionArn}", "Payload": {"sessionId.$": "$.sessionId", "runId.$": "$.runId"}},
+      "ResultSelector": {"overall.$": "$.Payload.overall"},
+      "TimeoutSeconds": 300,
+      "Retry": [{"ErrorEquals": ["States.ALL"], "IntervalSeconds": 10, "MaxAttempts": 2, "BackoffRate": 2}],
+      "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "MarkFailed"}],
+      "End": true
+    },
+    "MarkFailed": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${MarkFailedFunctionArn}", "Payload": {"sessionId.$": "$.sessionId"}},
+      "ResultPath": null,
+      "Retry": [{"ErrorEquals": ["States.ALL"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Next": "Failed"
+    },
+    "Failed": {"Type": "Fail", "Error": "ScoringFailed", "Cause": "The session could not be scored."}
+  }
+}
