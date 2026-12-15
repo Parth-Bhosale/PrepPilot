@@ -1,0 +1,64 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  Example stack following docs/INFRA.md: values from other stacks as parameters, one least privilege
+  role per function, LeadingKeys on the team table, and log retention. Copy it to start your own.
+
+Parameters:
+  TeamTableName:
+    Type: String
+    Description: Team table (output of the questions stack; for now DevTeamTable in the realtime stack).
+  RunQueueName:
+    Type: String
+    Default: ""
+    Description: Run queue (RunQueueName output of the runner stack). Empty turns runs off.
+
+Conditions:
+  HasQueue: !Not [!Equals [!Ref RunQueueName, ""]]
+
+Resources:
+  # Reads a session and queues a run for it, like the agent's run_tests tool.
+  ExampleFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 10
+      MemorySize: 256
+      Environment:
+        Variables:
+          TEAM_TABLE: !Ref TeamTableName
+          RUN_QUEUE_URL: !If [HasQueue, !Sub "https://sqs.${AWS::Region}.amazonaws.com/${AWS::AccountId}/${RunQueueName}", ""]
+      InlineCode: |
+        import json, os
+
+        def handler(event, _context):
+            print(json.dumps({"level": "INFO", "message": "example called", "sessionId": event.get("sessionId")}))
+            return {"ok": bool(os.environ["RUN_QUEUE_URL"])}
+      Policies:
+        - Statement:
+            # Session items only: no QUESTION# item (hidden tests) is readable from this role.
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem]
+              Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TeamTableName}"
+              Condition:
+                ForAllValues:StringLike: {dynamodb:LeadingKeys: ["SESSION#*"]}
+            # Access to another stack's queue, granted here from its name.
+            - !If
+              - HasQueue
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !Sub "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:${RunQueueName}"
+              - !Ref AWS::NoValue
+
+  # Lambda would otherwise create this group itself and keep logs forever.
+  ExampleFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ExampleFunction}"
+      RetentionInDays: 14
+
+Outputs:
+  ExampleFunctionName:
+    Value: !Ref ExampleFunction
+    Description: What another stack would take as a parameter to invoke this function.
