@@ -1,0 +1,340 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Code runner for the AI coding interview platform. Private VPC with no internet route, run and validation queues, and ECS Fargate workers.
+
+# Deploy steps are in runner/README.md. The first deploy leaves ImageTag empty:
+# it creates the repository and queues with no worker running, so an image can be pushed.
+Parameters:
+  TeamTableName:
+    Type: String
+    Description: The team DynamoDB table (for now the DevTeamTable of the realtime stack).
+  ImageTag:
+    Type: String
+    Default: ""
+    Description: Tag of the worker image in this stack's repository. Empty runs no worker.
+  WarmWorkers:
+    Type: String
+    Default: "1"
+    AllowedValues: ["0", "1"]
+    Description: 1 keeps one worker running. 0 stops it (Run then waits) to save money between work sessions.
+  SingleAz:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Endpoints and workers in one zone. Each interface endpoint costs about $7.30 a month per zone.
+
+Conditions:
+  HasImage: !Not [!Equals [!Ref ImageTag, ""]]
+  Running: !And [!Condition HasImage, !Equals [!Ref WarmWorkers, "1"]]
+  OneZone: !Equals [!Ref SingleAz, "true"]
+
+Resources:
+  # --- Network: private subnets only, no internet or NAT gateway ---
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.40.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: !Sub "${AWS::StackName}"}]
+
+  SubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags: [{Key: Name, Value: !Sub "${AWS::StackName}-a"}]
+
+  SubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.1.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      Tags: [{Key: Name, Value: !Sub "${AWS::StackName}-b"}]
+
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+
+  SubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref SubnetA, RouteTableId: !Ref RouteTable}
+
+  SubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref SubnetB, RouteTableId: !Ref RouteTable}
+
+  WorkerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Code runner workers. HTTPS only; the route table reaches nothing but VPC endpoints.
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: VPC endpoints}
+
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Interface endpoints, reachable from the workers only.
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, SourceSecurityGroupId: !Ref WorkerSecurityGroup}
+
+  # Gateway endpoints are free. S3 is needed for ECR image layers.
+  DynamoDbEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.dynamodb"
+      VpcEndpointType: Gateway
+      RouteTableIds: [!Ref RouteTable]
+
+  S3Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      VpcEndpointType: Gateway
+      RouteTableIds: [!Ref RouteTable]
+
+  EcrApiEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ecr.api"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: !If [OneZone, [!Ref SubnetA], [!Ref SubnetA, !Ref SubnetB]]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  EcrDockerEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ecr.dkr"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: !If [OneZone, [!Ref SubnetA], [!Ref SubnetA, !Ref SubnetB]]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  LogsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.logs"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: !If [OneZone, [!Ref SubnetA], [!Ref SubnetA, !Ref SubnetB]]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  SqsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.sqs"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: !If [OneZone, [!Ref SubnetA], [!Ref SubnetA, !Ref SubnetB]]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  StatesEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.states"
+      VpcEndpointType: Interface
+      PrivateDnsEnabled: true
+      SubnetIds: !If [OneZone, [!Ref SubnetA], [!Ref SubnetA, !Ref SubnetB]]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  # DNS queries bypass security groups, so without this, code could send data
+  # out through lookups of an outside domain. Only AWS names resolve.
+  AwsDomains:
+    Type: AWS::Route53Resolver::FirewallDomainList
+    Properties:
+      Domains: ["amazonaws.com.", "*.amazonaws.com."]
+
+  AllDomains:
+    Type: AWS::Route53Resolver::FirewallDomainList
+    Properties:
+      Domains: ["*"]
+
+  DnsRules:
+    Type: AWS::Route53Resolver::FirewallRuleGroup
+    Properties:
+      FirewallRules:
+        - {Priority: 100, Action: ALLOW, FirewallDomainListId: !Ref AwsDomains}
+        - {Priority: 200, Action: BLOCK, BlockResponse: NXDOMAIN, FirewallDomainListId: !Ref AllDomains}
+
+  DnsRulesInVpc:
+    Type: AWS::Route53Resolver::FirewallRuleGroupAssociation
+    Properties:
+      FirewallRuleGroupId: !Ref DnsRules
+      VpcId: !Ref Vpc
+      Priority: 101
+      MutationProtection: DISABLED
+
+  # --- Queues ---
+  RunDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  RunQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 120  # above the longest run: 10 s build + 30 s tests
+      MessageRetentionPeriod: 3600  # an hour-old run belongs to an interview that is over
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt RunDeadLetterQueue.Arn
+        maxReceiveCount: 5  # the worker gives up cleanly after 3
+
+  ValidationDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  ValidationQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 120
+      MessageRetentionPeriod: 86400
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt ValidationDeadLetterQueue.Arn
+        maxReceiveCount: 5
+
+  # --- Image and workers ---
+  Repository:
+    Type: AWS::ECR::Repository
+    Properties:
+      EmptyOnDelete: true
+      ImageScanningConfiguration: {ScanOnPush: true}
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"description":"Keep 10 images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}'
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: ecs-tasks.amazonaws.com}, Action: sts:AssumeRole}
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+
+  # The worker's own access. Candidate code runs as another user and cannot reach these credentials.
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ecs-tasks.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              ArnLike: {aws:SourceArn: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*"}
+              StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
+      Policies:
+        - PolicyName: runner
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [sqs:ReceiveMessage, sqs:DeleteMessage, sqs:ChangeMessageVisibility, sqs:GetQueueAttributes]
+                Resource: [!GetAtt RunQueue.Arn, !GetAtt ValidationQueue.Arn]
+              - Sid: ReadQuestionTests
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TeamTableName}"
+                Condition:
+                  ForAllValues:StringLike: {dynamodb:LeadingKeys: ["QUESTION#*"]}
+              - Sid: FinishRuns
+                Effect: Allow
+                Action: dynamodb:UpdateItem
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TeamTableName}"
+                Condition:
+                  ForAllValues:StringLike: {dynamodb:LeadingKeys: ["SESSION#*"]}
+              - Sid: AnswerValidation  # task tokens carry no resource, so this cannot be narrowed
+                Effect: Allow
+                Action: [states:SendTaskSuccess, states:SendTaskFailure]
+                Resource: "*"
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub "${AWS::StackName}-worker"
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "512"
+      Memory: "1024"
+      RuntimePlatform: {CpuArchitecture: ARM64, OperatingSystemFamily: LINUX}
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      Volumes: [{Name: tmp}]
+      ContainerDefinitions:
+        - Name: worker
+          Image: !If [HasImage, !Sub "${Repository.RepositoryUri}:${ImageTag}", "public.ecr.aws/docker/library/busybox:stable"]
+          Essential: true
+          Command: [python3, -m, runner.worker]
+          ReadonlyRootFilesystem: true
+          MountPoints: [{SourceVolume: tmp, ContainerPath: /tmp}]
+          StopTimeout: 90  # SIGTERM lets the job in hand finish
+          LinuxParameters:
+            InitProcessEnabled: true
+            Capabilities:
+              Drop: [AUDIT_WRITE, MKNOD, NET_BIND_SERVICE, NET_RAW, SETFCAP, SETPCAP, SYS_CHROOT, FSETID]
+          Environment:
+            - {Name: RUN_QUEUE_URL, Value: !Ref RunQueue}
+            - {Name: VALIDATION_QUEUE_URL, Value: !Ref ValidationQueue}
+            - {Name: TEAM_TABLE, Value: !Ref TeamTableName}
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: worker
+
+  Service:
+    Type: AWS::ECS::Service
+    DependsOn: [EcrApiEndpoint, EcrDockerEndpoint, LogsEndpoint, SqsEndpoint, StatesEndpoint, S3Endpoint, DynamoDbEndpoint, DnsRulesInVpc]
+    Properties:
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref TaskDefinition
+      LaunchType: FARGATE
+      DesiredCount: !If [Running, 1, 0]
+      EnableExecuteCommand: false
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 0
+        MaximumPercent: 100
+        DeploymentCircuitBreaker: {Enable: true, Rollback: true}
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !If [OneZone, [!Ref SubnetA], [!Ref SubnetA, !Ref SubnetB]]
+          SecurityGroups: [!Ref WorkerSecurityGroup]
+
+Outputs:
+  RunQueueName: {Value: !GetAtt RunQueue.QueueName, Description: RunQueueName parameter of the realtime stack}
+  RunQueueArn: {Value: !GetAtt RunQueue.Arn, Description: For the agent's run_tests role}
+  RunQueueUrl: {Value: !Ref RunQueue}
+  ValidationQueueUrl: {Value: !Ref ValidationQueue, Description: For the question pipeline's state machine}
+  ValidationQueueArn: {Value: !GetAtt ValidationQueue.Arn}
+  RepositoryUri: {Value: !GetAtt Repository.RepositoryUri}
+  ClusterName: {Value: !Ref Cluster}
+  ServiceName: {Value: !GetAtt Service.Name}
+  LogGroupName: {Value: !Ref LogGroup}
