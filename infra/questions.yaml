@@ -1,0 +1,258 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  Pragya's part: the team table, the question pipeline (generate with Claude on Bedrock, validate on the runner,
+  store in the bank), seeding and refill. See contracts/api.md and docs/INFRA.md.
+
+Parameters:
+  Env:
+    Type: String
+    Default: dev
+    Description: Name suffix, as in interview-team-dev.
+  ValidationQueueUrl:
+    Type: String
+    Default: ""
+    Description: ValidationQueueUrl output of the runner stack. Empty turns the question pipeline off.
+  ValidationQueueArn:
+    Type: String
+    Default: ""
+    Description: ValidationQueueArn output of the runner stack.
+  PushEndpoint:
+    Type: String
+    Default: ""
+    Description: PushEndpoint output of the realtime stack (https://<api id>.execute-api...). Empty sends no pushes.
+  ConnectionsTableName:
+    Type: String
+    Default: ""
+    Description: ConnectionsTableName output of the realtime stack.
+  ModelId:
+    Type: String
+    Default: anthropic.claude-opus-5-5
+    Description: Bedrock model for question generation and grading.
+  FallbackModelId:
+    Type: String
+    Default: anthropic.claude-opus-4-8
+    Description: Model retried when the main model declines a request. Empty turns the fallback off.
+
+Conditions:
+  HasValidation: !And [!Not [!Equals [!Ref ValidationQueueUrl, ""]], !Not [!Equals [!Ref ValidationQueueArn, ""]]]
+  HasPush: !And [!Not [!Equals [!Ref PushEndpoint, ""]], !Not [!Equals [!Ref ConnectionsTableName, ""]]]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    CodeUri: ../questions/src
+    MemorySize: 256
+    Timeout: 30
+    Architectures: [arm64]
+    Environment:
+      Variables:
+        TEAM_TABLE: !Ref TeamTable
+        MODEL_ID: !Ref ModelId
+        FALLBACK_MODEL_ID: !Ref FallbackModelId
+        WS_ENDPOINT: !If [HasPush, !Ref PushEndpoint, ""]
+        CONNECTIONS_TABLE: !If [HasPush, !Ref ConnectionsTableName, ""]
+
+Resources:
+  # --- Team table (contracts/api.md, "Team table") ---
+  TeamTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub "interview-team-${Env}"
+      BillingMode: PAY_PER_REQUEST
+      KeySchema:
+        - {AttributeName: PK, KeyType: HASH}
+        - {AttributeName: SK, KeyType: RANGE}
+      AttributeDefinitions:
+        - {AttributeName: PK, AttributeType: S}
+        - {AttributeName: SK, AttributeType: S}
+      StreamSpecification: {StreamViewType: NEW_AND_OLD_IMAGES}
+      TimeToLiveSpecification: {AttributeName: expiresAt, Enabled: true}
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+      SSESpecification: {SSEEnabled: true}
+
+  # --- Question pipeline Lambdas ---
+  GeneratorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Writes one question with Claude and checks its shape.
+      Handler: generator.handler
+      Timeout: 300
+      MemorySize: 512
+      Policies:
+        - Statement:
+            # Claude in Amazon Bedrock (the Messages API endpoint, bedrock-mantle).
+            - Effect: Allow
+              Action: bedrock-mantle:CreateInference
+              Resource: !Sub "arn:${AWS::Partition}:bedrock-mantle:${AWS::Region}:${AWS::AccountId}:project/default"
+
+  PipelineStoreFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Saves a validated question to the bank and hands it to a waiting session.
+      Handler: pipeline.store
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:ConditionCheckItem]
+              Resource: !GetAtt TeamTable.Arn
+              Condition:
+                ForAllValues:StringLike: {dynamodb:LeadingKeys: ["QUESTION#*", "BANK#*", "SESSION#*", "USER#*"]}
+            - !If
+              - HasPush
+              - Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ConnectionsTableName}"
+              - !Ref AWS::NoValue
+            - !If
+              - HasPush
+              - Effect: Allow
+                Action: execute-api:ManageConnections
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*/POST/@connections/*"
+                  - ApiId: !Select [0, !Split [".", !Select [1, !Split ["https://", !Ref PushEndpoint]]]]
+              - !Ref AWS::NoValue
+
+  PipelineFailedFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Ends a session whose question could not be generated.
+      Handler: pipeline.generation_failed
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:UpdateItem]
+              Resource: !GetAtt TeamTable.Arn
+              Condition:
+                ForAllValues:StringLike: {dynamodb:LeadingKeys: ["SESSION#*"]}
+            - !If
+              - HasPush
+              - Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ConnectionsTableName}"
+              - !Ref AWS::NoValue
+            - !If
+              - HasPush
+              - Effect: Allow
+                Action: execute-api:ManageConnections
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*/POST/@connections/*"
+                  - ApiId: !Select [0, !Split [".", !Select [1, !Split ["https://", !Ref PushEndpoint]]]]
+              - !Ref AWS::NoValue
+
+  PlanSeedFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Lists the questions a seeding or refill run should generate.
+      Handler: pipeline.plan_seed
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt TeamTable.Arn
+              Condition:
+                ForAllValues:StringLike: {dynamodb:LeadingKeys: ["BANK#*"]}
+
+  GeneratorFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/aws/lambda/${GeneratorFunction}", RetentionInDays: 14}
+  PipelineStoreFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/aws/lambda/${PipelineStoreFunction}", RetentionInDays: 14}
+  PipelineFailedFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/aws/lambda/${PipelineFailedFunction}", RetentionInDays: 14}
+  PlanSeedFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/aws/lambda/${PlanSeedFunction}", RetentionInDays: 14}
+
+  # --- State machines (questions/statemachines) ---
+  QuestionMachine:
+    Type: AWS::Serverless::StateMachine
+    Condition: HasValidation
+    Properties:
+      Name: !Sub "interview-question-${Env}"
+      DefinitionUri: ../questions/statemachines/question.asl.json
+      DefinitionSubstitutions:
+        GeneratorFunctionArn: !GetAtt GeneratorFunction.Arn
+        PipelineStoreFunctionArn: !GetAtt PipelineStoreFunction.Arn
+        PipelineFailedFunctionArn: !GetAtt PipelineFailedFunction.Arn
+        ValidationQueueUrl: !Ref ValidationQueueUrl
+      Logging:
+        Level: ERROR
+        IncludeExecutionData: false  # executions carry hidden tests and the reference solution
+        Destinations:
+          - CloudWatchLogsLogGroup: {LogGroupArn: !GetAtt StateMachineLogs.Arn}
+      Policies:
+        - LambdaInvokePolicy: {FunctionName: !Ref GeneratorFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref PipelineStoreFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref PipelineFailedFunction}
+        - Statement:
+            # Step Functions log delivery: these actions take no resource, so "*" is required.
+            - Effect: Allow
+              Action: [logs:CreateLogDelivery, logs:GetLogDelivery, logs:UpdateLogDelivery, logs:DeleteLogDelivery,
+                       logs:ListLogDeliveries, logs:PutResourcePolicy, logs:DescribeResourcePolicies,
+                       logs:DescribeLogGroups]
+              Resource: "*"
+            - Effect: Allow
+              Action: sqs:SendMessage
+              Resource: !Ref ValidationQueueArn
+
+  SeedMachine:
+    Type: AWS::Serverless::StateMachine
+    Condition: HasValidation
+    Properties:
+      Name: !Sub "interview-seed-${Env}"
+      DefinitionUri: ../questions/statemachines/seed.asl.json
+      DefinitionSubstitutions:
+        PlanSeedFunctionArn: !GetAtt PlanSeedFunction.Arn
+        QuestionMachineArn: !Ref QuestionMachine
+      Logging:
+        Level: ERROR
+        IncludeExecutionData: false
+        Destinations:
+          - CloudWatchLogsLogGroup: {LogGroupArn: !GetAtt StateMachineLogs.Arn}
+      Policies:
+        - LambdaInvokePolicy: {FunctionName: !Ref PlanSeedFunction}
+        - Statement:
+            # Step Functions log delivery: these actions take no resource, so "*" is required.
+            - Effect: Allow
+              Action: [logs:CreateLogDelivery, logs:GetLogDelivery, logs:UpdateLogDelivery, logs:DeleteLogDelivery,
+                       logs:ListLogDeliveries, logs:PutResourcePolicy, logs:DescribeResourcePolicies,
+                       logs:DescribeLogGroups]
+              Resource: "*"
+            - Effect: Allow
+              Action: states:StartExecution
+              Resource: !Ref QuestionMachine
+            - Effect: Allow
+              Action: [states:DescribeExecution, states:StopExecution]
+              Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:interview-question-${Env}:*"
+            # startExecution.sync:2 waits through this managed EventBridge rule.
+            - Effect: Allow
+              Action: [events:PutTargets, events:PutRule, events:DescribeRule]
+              Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/StepFunctionsGetEventsForStepFunctionsExecutionRule"
+
+  StateMachineLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/vendedlogs/states/interview-questions-${Env}"
+      RetentionInDays: 14
+
+Outputs:
+  TeamTableName:
+    Value: !Ref TeamTable
+    Description: TeamTableName parameter of the realtime, runner and agent stacks
+  TeamTableArn:
+    Value: !GetAtt TeamTable.Arn
+  TeamTableStreamArn:
+    Value: !GetAtt TeamTable.StreamArn
+    Description: TeamTableStreamArn parameter of the realtime stack (run results)
+  QuestionMachineArn:
+    Condition: HasValidation
+    Value: !Ref QuestionMachine
+  SeedMachineArn:
+    Condition: HasValidation
+    Value: !Ref SeedMachine
+    Description: 'Start it with {} to fill every pair to 5 questions'

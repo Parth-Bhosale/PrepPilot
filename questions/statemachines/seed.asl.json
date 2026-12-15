@@ -1,0 +1,49 @@
+{
+  "Comment": "Fill the question bank. Input {} fills every pair to 5, {\"perPair\": n} to n, and {\"pairs\": [...], \"add\": n, \"source\": \"refill\"} adds n to each listed pair.",
+  "StartAt": "Plan",
+  "States": {
+    "Plan": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {"FunctionName": "${PlanSeedFunctionArn}", "Payload.$": "$"},
+      "ResultSelector": {"items.$": "$.Payload.items"},
+      "Retry": [{"ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2}],
+      "Next": "GenerateEach"
+    },
+    "GenerateEach": {
+      "Type": "Map",
+      "ItemsPath": "$.items",
+      "MaxConcurrency": 3,
+      "ItemProcessor": {
+        "ProcessorConfig": {"Mode": "INLINE"},
+        "StartAt": "GenerateOne",
+        "States": {
+          "GenerateOne": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::states:startExecution.sync:2",
+            "Parameters": {
+              "StateMachineArn": "${QuestionMachineArn}",
+              "Input": {
+                "topic.$": "$.topic",
+                "difficulty.$": "$.difficulty",
+                "source.$": "$.source",
+                "AWS_STEP_FUNCTIONS_STARTED_BY_EXECUTION_ID.$": "$$.Execution.Id"
+              }
+            },
+            "ResultSelector": {"questionId.$": "$.Output.questionId"},
+            "Catch": [{"ErrorEquals": ["States.ALL"], "ResultPath": null, "Next": "Skipped"}],
+            "End": true
+          },
+          "Skipped": {
+            "Type": "Pass",
+            "Comment": "One failed question does not stop the rest.",
+            "Result": {"questionId": null},
+            "End": true
+          }
+        }
+      },
+      "ResultPath": "$.results",
+      "End": true
+    }
+  }
+}

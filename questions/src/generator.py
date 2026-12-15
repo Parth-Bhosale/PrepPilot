@@ -1,0 +1,152 @@
+"""Question Generator Lambda: the Generate state of the question pipeline.
+
+Input:  {topic, difficulty, attempt, lastError?}
+Output: the question JSON in contracts/api.md, "Generated question", already
+        checked, plus topic and difficulty. Raises InvalidQuestion (retried by
+        the state machine) when the model's question breaks a rule.
+"""
+import json
+
+from common import catalog, llm
+from common.log import log
+
+MAX_TESTS, MIN_HIDDEN, MIN_VISIBLE, MAX_VISIBLE = 20, 6, 2, 4
+# The contract allows 200 KB, but the whole question must also fit in a 256 KB Step Functions state.
+MAX_TEST_BYTES = 120 * 1024
+MAX_FIELD = 20000
+
+SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["title", "statement", "constraints", "examples", "referenceSolution", "tests"],
+    "properties": {
+        "title": {"type": "string"},
+        "statement": {"type": "string"},
+        "constraints": {"type": "array", "items": {"type": "string"}},
+        "examples": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["input", "output", "explanation"],
+                "properties": {"input": {"type": "string"}, "output": {"type": "string"},
+                               "explanation": {"type": "string"}},
+            },
+        },
+        "referenceSolution": {"type": "string"},
+        "tests": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["id", "input", "expected", "hidden", "category"],
+                "properties": {
+                    "id": {"type": "string"}, "input": {"type": "string"}, "expected": {"type": "string"},
+                    "hidden": {"type": "boolean"}, "category": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
+SYSTEM = """You write original coding interview questions for a practice platform.
+Candidates solve them in Python, Java or C++. Their program reads the whole input from stdin and writes the answer
+to stdout, and a test passes when stdout equals the expected output exactly (trailing spaces and blank lines ignored).
+
+Write the question so that:
+- The statement is Markdown. Describe the task in plain words, then end with an "### Input" section that gives the
+  exact stdin format line by line and an "### Output" section that gives the exact stdout format.
+- Every input has exactly one correct output. If several answers could be right, add a rule that picks one
+  (for example the smallest index first), or ask for a count or a value instead.
+- The question is original: do not copy a known problem's story or wording.
+- `constraints` are short lines such as "1 <= n <= 10^5". `examples` are 1 to 3 small cases with an explanation;
+  each one is also a visible test.
+- `referenceSolution` is a correct, efficient Python 3 program for the stated limits, using only the standard library.
+  It reads stdin and prints the answer, and it must run each test within 1 second.
+- `tests` has 8 to 20 tests: 2 to 4 visible (ids v1, v2, ...; `hidden` false; `category` "example") and at least
+  6 hidden (ids h1, h2, ...; `hidden` true). Each hidden test's `category` names what it checks in a few words:
+  for example "smallest input", "duplicates", "negative numbers", "no answer", "already sorted", "large input".
+  Cover the edge cases of this problem, and include at least one larger input of a few hundred values so a slow
+  solution is noticeably slower. Keep all tests together under 100 KB.
+- Work out every `expected` value carefully: the reference solution is run on every test, and the question is
+  thrown away if any expected output differs from what it prints."""
+
+
+class InvalidQuestion(Exception):
+    """The model's question breaks a rule; generation is retried."""
+
+
+def build_prompt(topic, difficulty, last_error=None):
+    prompt = (f"Write one {difficulty} question on the topic \"{topic}\".\n"
+              f"Difficulty: {catalog.DIFFICULTY_GUIDE[difficulty]}")
+    if last_error:
+        prompt += ("\n\nThe previous attempt was rejected for this reason, so avoid it this time:\n"
+                   f"{str(last_error)[:1000]}")
+    return prompt
+
+
+def check(question):
+    """Raise InvalidQuestion if the question cannot go to validation. Returns the cleaned question."""
+    for field in ("title", "statement", "referenceSolution"):
+        value = question.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise InvalidQuestion(f"`{field}` is empty.")
+        if len(value) > MAX_FIELD:
+            raise InvalidQuestion(f"`{field}` is too long.")
+    if "### Input" not in question["statement"] or "### Output" not in question["statement"]:
+        raise InvalidQuestion("The statement needs an \"### Input\" and an \"### Output\" section.")
+    tests = question.get("tests") or []
+    if len(tests) > MAX_TESTS:
+        raise InvalidQuestion(f"{len(tests)} tests; at most {MAX_TESTS}.")
+    ids = [t.get("id") for t in tests]
+    if len(set(ids)) != len(ids):
+        raise InvalidQuestion("Test ids repeat.")
+    visible = [t for t in tests if t.get("hidden") is False]
+    hidden = [t for t in tests if t.get("hidden") is not False]
+    if not MIN_VISIBLE <= len(visible) <= MAX_VISIBLE:
+        raise InvalidQuestion(f"{len(visible)} visible tests; need {MIN_VISIBLE} to {MAX_VISIBLE}.")
+    if len(hidden) < MIN_HIDDEN:
+        raise InvalidQuestion(f"{len(hidden)} hidden tests; need at least {MIN_HIDDEN}.")
+    cleaned = []
+    for test in tests:
+        if not isinstance(test.get("input"), str) or not isinstance(test.get("expected"), str):
+            raise InvalidQuestion(f"Test {test.get('id')} needs string input and expected.")
+        if not test["expected"].strip():
+            raise InvalidQuestion(f"Test {test['id']} expects no output.")
+        item = {"id": test["id"], "input": test["input"], "expected": test["expected"],
+                "hidden": test.get("hidden") is not False}
+        if item["hidden"]:
+            category = (test.get("category") or "").strip()
+            if not category:
+                raise InvalidQuestion(f"Hidden test {test['id']} has no category.")
+            item["category"] = category[:60]
+        cleaned.append(item)
+    if len(json.dumps(cleaned).encode()) > MAX_TEST_BYTES:
+        raise InvalidQuestion("The tests are larger than 120 KB.")
+    examples = [{k: e[k] for k in ("input", "output", "explanation") if e.get(k)}
+                for e in question.get("examples") or [] if e.get("input") and e.get("output")]
+    if not examples:
+        raise InvalidQuestion("No examples.")
+    constraints = [c for c in question.get("constraints") or [] if isinstance(c, str) and c.strip()]
+    return {
+        "title": question["title"].strip()[:120],
+        "statement": question["statement"].strip(),
+        "constraints": constraints,
+        "examples": examples[:3],
+        "referenceSolution": question["referenceSolution"],
+        "tests": cleaned,
+    }
+
+
+def handler(event, _context):
+    topic, difficulty = event["topic"], event["difficulty"]
+    if topic not in catalog.TOPICS or difficulty not in catalog.DIFFICULTIES:
+        raise ValueError(f"Unknown pair {topic!r} / {difficulty!r}")
+    answer = llm.ask_json(SYSTEM, build_prompt(topic, difficulty, event.get("lastError")), SCHEMA)
+    try:
+        question = check(answer)
+    except InvalidQuestion as error:
+        log("WARN", "generated question rejected", topic=topic, difficulty=difficulty, reason=str(error))
+        raise
+    log("INFO", "question generated", topic=topic, difficulty=difficulty, tests=len(question["tests"]))
+    return {**question, "topic": topic, "difficulty": difficulty}
