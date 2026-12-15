@@ -74,6 +74,10 @@ and Run answer "not connected yet". Redeploy with these as teammates finish:
 | `RunQueueName` | Aditya |
 | `AgentFunctionName` | Riddhi |
 
+The stack declares its own log groups. A stack first deployed before that change (Parth's test stack) already has
+them, created by Lambda, so updating it fails with "already exists". Delete that stack and its `/aws/lambda/` log
+groups first. A new account is not affected.
+
 If the team picks CDK, this template can be included with `CfnInclude` instead of being rewritten.
 
 For the website, copy `frontend/.env.production.example` to `frontend/.env.production`, fill it in from the

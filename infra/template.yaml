@@ -277,6 +277,9 @@ Resources:
               Resource: !Sub
                 - "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Table}"
                 - Table: !If [CreateTable, !Ref DevTeamTable, !Ref TeamTableName]
+              # Sessions only: QUESTION# items hold the hidden tests and the solution.
+              Condition:
+                ForAllValues:StringLike: {dynamodb:LeadingKeys: ["SESSION#*"]}
 
   ConnectFunction:
     Type: AWS::Serverless::Function
@@ -310,10 +313,13 @@ Resources:
               Resource: !Sub
                 - "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${Table}"
                 - Table: !If [CreateTable, !Ref DevTeamTable, !Ref TeamTableName]
+              # Sessions only: QUESTION# items hold the hidden tests and the solution.
+              Condition:
+                ForAllValues:StringLike: {dynamodb:LeadingKeys: ["SESSION#*"]}
             - {Effect: Allow, Action: dynamodb:DeleteItem, Resource: !GetAtt ConnectionsTable.Arn}
             - Effect: Allow
               Action: execute-api:ManageConnections
-              Resource: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${SocketApi}/*"
+              Resource: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${SocketApi}/*/POST/@connections/*"
             - !If
               - HasQueue
               - Effect: Allow
@@ -339,7 +345,7 @@ Resources:
             - {Effect: Allow, Action: [dynamodb:Query, dynamodb:DeleteItem], Resource: !GetAtt ConnectionsTable.Arn}
             - Effect: Allow
               Action: execute-api:ManageConnections
-              Resource: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${SocketApi}/*"
+              Resource: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${SocketApi}/*/POST/@connections/*"
       Events:
         Runs:
           Type: DynamoDB
@@ -351,6 +357,23 @@ Resources:
             FilterCriteria:
               Filters:
                 - Pattern: '{"dynamodb":{"Keys":{"SK":{"S":[{"prefix":"RUN#"}]}},"NewImage":{"status":{"S":["COMPLETE","FAILED"]}}}}'
+
+  # Lambda would otherwise create these groups itself and keep logs forever.
+  AuthorizerFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/aws/lambda/${AuthorizerFunction}", RetentionInDays: 14}
+  ConnectFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/aws/lambda/${ConnectFunction}", RetentionInDays: 14}
+  DisconnectFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/aws/lambda/${DisconnectFunction}", RetentionInDays: 14}
+  MessageFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/aws/lambda/${MessageFunction}", RetentionInDays: 14}
+  RunStreamFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/aws/lambda/${RunStreamFunction}", RetentionInDays: 14}
 
   AuthorizerPermission:
     Type: AWS::Lambda::Permission

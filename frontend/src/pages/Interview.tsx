@@ -29,6 +29,7 @@ export default function Interview({ sessionId }: { sessionId: string }) {
   const latest = useRef<string | null>(null);
   const unsavedSince = useRef<number | null>(null);
   const { language, status } = state;
+  const hasQuestion = state.question !== null;
 
   const send = useCallback((message: ClientMessage): boolean => {
     try {
@@ -85,8 +86,8 @@ export default function Interview({ sessionId }: { sessionId: string }) {
   }, [state.waitingForReply]);
 
   useEffect(() => {
-    if (status === "ENDED") location.hash = `#/report/${sessionId}`;
-  }, [status, sessionId]);
+    if (status === "ENDED" && hasQuestion) location.hash = `#/report/${sessionId}`;
+  }, [status, hasQuestion, sessionId]);
 
   const finish = useCallback(async () => {
     setEnding(true);
@@ -124,6 +125,15 @@ export default function Interview({ sessionId }: { sessionId: string }) {
     if (tab === "chat") setSeenChat(messageCount);
   }, [tab, messageCount]);
 
+  if (status === "ENDED" && !hasQuestion) {
+    return (
+      <main className="center">
+        <h1>We could not write a question</h1>
+        <p className="muted">Nothing was scored and no time was used. Try again, or pick another topic or difficulty.</p>
+        <p><a className="button primary" href="#/">Back to setup</a></p>
+      </main>
+    );
+  }
   if (!state.question || code === null) {
     return (
       <main className="center">

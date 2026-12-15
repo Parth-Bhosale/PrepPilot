@@ -2,6 +2,14 @@ import { getToken } from "./auth";
 import { restUrl } from "./config";
 import type { Report, SessionSetup, SessionStatus } from "./types";
 
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
   const response = await fetch(restUrl + path, {
     method,
@@ -9,7 +17,7 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.message ?? `Request failed (${response.status})`);
+  if (!response.ok) throw new ApiError(response.status, data.message ?? `Request failed (${response.status})`);
   return data as T;
 }
 
