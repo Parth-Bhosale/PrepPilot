@@ -99,3 +99,13 @@ def test_llm_rejects_refusals_and_cut_off_answers(monkeypatch, aws):
         Client.beta.messages.reply = reply
         with pytest.raises(llm.ModelError):
             llm.ask_json("s", "p", {})
+
+
+@pytest.mark.parametrize("model, client", [
+    ("anthropic.claude-opus-5-5", "AnthropicBedrockMantle"),
+    ("us.anthropic.claude-opus-4-6-v1", "AnthropicBedrock"),
+])
+def test_the_model_id_picks_the_bedrock_service(monkeypatch, aws, model, client):
+    monkeypatch.setattr(llm, "_client", None)
+    monkeypatch.setenv("MODEL_ID", model)
+    assert type(llm._get_client()).__name__ == client

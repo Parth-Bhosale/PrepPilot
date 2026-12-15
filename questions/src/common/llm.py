@@ -4,6 +4,11 @@ Responses are constrained to a JSON schema (structured outputs), so the reply
 is always parseable JSON; the callers still check what it says.
 MODEL_ID and FALLBACK_MODEL_ID come from the stack parameters. When the model
 declines (stop_reason "refusal"), the request is retried on the fallback model.
+
+Two Bedrock services serve Claude. "anthropic.<model>" goes to the newer one
+(bedrock-mantle). An inference profile such as "us.anthropic.claude-opus-4-6-v1"
+goes to the older one (bedrock-runtime), for models or accounts the newer one
+does not serve; the fallback model is not used there.
 """
 import json
 import os
@@ -21,11 +26,15 @@ _client = None
 def _get_client():
     global _client
     if _client is None:
-        from anthropic import AnthropicBedrockMantle, BetaRefusalFallbackMiddleware
+        from anthropic import AnthropicBedrock, AnthropicBedrockMantle, BetaRefusalFallbackMiddleware
 
+        region = os.environ.get("AWS_REGION", "us-east-1")
+        if not os.environ["MODEL_ID"].startswith("anthropic."):
+            _client = AnthropicBedrock(aws_region=region, max_retries=3, timeout=240)
+            return _client
         fallback = os.environ.get("FALLBACK_MODEL_ID", "")
         middleware = [BetaRefusalFallbackMiddleware([{"model": fallback}])] if fallback else []
-        _client = AnthropicBedrockMantle(aws_region=os.environ.get("AWS_REGION", "us-east-1"),
+        _client = AnthropicBedrockMantle(aws_region=region,
                                          middleware=middleware, max_retries=3, timeout=240)
     return _client
 
