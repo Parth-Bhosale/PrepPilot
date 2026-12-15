@@ -1,8 +1,7 @@
 # Code runner
 
 Builds candidate code and runs it on a question's tests, as described in
-[contracts/api.md](../contracts/api.md) ("Running code"). This folder is the core only: the SQS worker
-and the AWS stack come in the next pull request.
+[contracts/api.md](../contracts/api.md) ("Running code"). The AWS stack is [infra/runner.yaml](../infra/runner.yaml).
 
 | File | What it does |
 |---|---|
@@ -10,6 +9,8 @@ and the AWS stack come in the next pull request.
 | `sandbox.py` | Runs one process as the `sandbox` user with CPU, memory, file, process and time limits |
 | `harness.py` | Builds once, runs each test, compares output, shapes results (hidden tests keep no data), validation reply |
 | `local.py` | Runs one job from a JSON file, no AWS needed |
+| `worker.py` | SQS worker: runs first, validation when idle; writes `RUN#` items and answers Step Functions |
+| `put_tests.py` | Stores a question's tests (`QUESTION#<id>` / `TESTS`) until the question pipeline does |
 | `examples/` | Two sum in Python, Java and C++ |
 | `Dockerfile` | Worker image with Python 3.12, Java 21 and g++ |
 
@@ -49,5 +50,45 @@ skipped, and `python3 -m pytest -q runner/tests` runs the rest.
   output), 128 open files, 64 processes (256 for Java), no core files, and `no_new_privs`.
 - Wall clock timeout kills the process group, then every process left by the sandbox user.
 - After the build the work folder belongs to root, so tests cannot write to it.
-- No network: on AWS the tasks sit in private subnets with no internet route (next pull request).
-  Fargate allows no privileged mode, so there is no nsjail or seccomp.
+- No network: on AWS the tasks sit in private subnets with no internet or NAT route, reach AWS only through
+  VPC endpoints, and a DNS firewall answers only `amazonaws.com` names, so data cannot leave through DNS
+  lookups either. Fargate allows no privileged mode, so there is no nsjail or seccomp.
+
+## Deploy
+
+Needs Docker, the AWS CLI and credentials for the team account. Run from the repository root.
+**This creates billable resources:** about $37 a month for the VPC endpoints in one zone, plus about $9 for one warm worker.
+
+```
+STACK=interview-runner-dev REGION=us-east-1
+TABLE=$(aws cloudformation describe-stack-resource --region $REGION --stack-name interview-realtime-dev \
+  --logical-resource-id DevTeamTable --query StackResourceDetail.PhysicalResourceId --output text)
+```
+
+1. Network, queues and image repository, with no worker yet:
+
+   ```
+   aws cloudformation deploy --region $REGION --stack-name $STACK --template-file infra/runner.yaml \
+     --capabilities CAPABILITY_IAM --parameter-overrides TeamTableName=$TABLE
+   ```
+
+2. Build and push the image (the workers run on ARM):
+
+   ```
+   REPO=$(aws cloudformation describe-stacks --region $REGION --stack-name $STACK \
+     --query "Stacks[0].Outputs[?OutputKey=='RepositoryUri'].OutputValue" --output text)
+   TAG=$(git rev-parse --short HEAD)
+   aws ecr get-login-password --region $REGION | docker login --username AWS --password-stdin ${REPO%%/*}
+   docker build --platform linux/arm64 -t $REPO:$TAG runner && docker push $REPO:$TAG
+   ```
+
+3. Start the worker: `aws cloudformation deploy` again as in step 1, with `--parameter-overrides ImageTag=$TAG`.
+4. Connect the Run button: redeploy the realtime stack with `RunQueueName` set to this stack's `RunQueueName` output.
+5. Give Parth's sample question its tests:
+   `python3 -m runner.put_tests --region $REGION --table $TABLE --question sample runner/examples/two_sum/tests.json`
+
+Outputs for the others: `RunQueueName` and `RunQueueArn` (Parth, and Riddhi's `run_tests`), `ValidationQueueUrl`
+and `ValidationQueueArn` (Pragya's state machine). Worker logs are in the `LogGroupName` output.
+
+To pause, deploy with `WarmWorkers=0`: Run then waits, but the endpoints still cost money.
+To stop all cost, delete the stack: `aws cloudformation delete-stack --region $REGION --stack-name $STACK`.

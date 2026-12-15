@@ -15,14 +15,16 @@ RUN apt-get update \
  && groupadd --gid 2000 sandbox \
  && useradd --uid 2000 --gid 2000 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin sandbox
 WORKDIR /app
+COPY requirements.txt /app/runner/requirements.txt
+RUN pip install --no-cache-dir -r /app/runner/requirements.txt
 COPY . /app/runner
 # The worker stays root only to switch each run to the sandbox user; candidate code never runs as root.
 # tini reaps processes that candidate code leaves behind.
 ENTRYPOINT ["tini", "--"]
 
 FROM base AS test
-RUN pip install --no-cache-dir pytest
+RUN pip install --no-cache-dir pytest "moto[dynamodb,sqs]>=5,<6"
 CMD ["python3", "-m", "pytest", "-q", "runner/tests"]
 
 FROM base AS runtime
-CMD ["python3", "-m", "runner.local", "--help"]
+CMD ["python3", "-m", "runner.worker"]
