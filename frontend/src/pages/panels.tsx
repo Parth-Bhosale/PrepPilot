@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Markdown } from "../Markdown";
 import type { ChatMessage, Question, RunResult } from "../types";
 import { Icon, Rich } from "../ui";
 
@@ -10,7 +11,7 @@ export function QuestionPanel({ question }: { question: Question }) {
         {question.difficulty && <span className={question.difficulty}>{question.difficulty}</span>}
         {question.topic && <span>{question.topic}</span>}
       </p>
-      {question.statement.split(/\n{2,}/).map((p, i) => <p key={i} className="prose"><Rich text={p} /></p>)}
+      <Markdown text={question.statement} />
       {question.examples?.map((example, i) => (
         <div key={i}>
           <h2>Example {i + 1}</h2>

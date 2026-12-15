@@ -18,7 +18,7 @@ export interface TestResult {
   input?: string; expected?: string; actual?: string; stderr?: string;
 }
 export interface RunResult {
-  runId: string; status: "COMPLETE" | "FAILED"; source: "candidate" | "agent"; tests: TestResult[]; compileError?: string;
+  runId: string; status: "COMPLETE" | "FAILED"; source: "candidate" | "agent" | "final"; tests: TestResult[]; compileError?: string;
 }
 
 type Code = { language: Language; code: string; clientTime: number };

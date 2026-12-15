@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { initialState, reduce, REQUESTED } from "./interview";
+import { waitForReport } from "./report";
 import { InterviewSocket } from "./socket";
-import type { RunResult } from "./types";
+import type { Report, RunResult } from "./types";
 
 class FakeSocket {
   static OPEN = 1;
@@ -97,4 +98,35 @@ test("the agent's run does not clear the candidate's pending run", () => {
 test("a message received twice is shown once", () => {
   const message = { type: "agent_message", messageId: "m", role: "interviewer", text: "Hi", createdAt: 1 } as const;
   expect(reduce(reduce(initialState, message), message).chat).toHaveLength(1);
+});
+
+const failure = (status: number) => Object.assign(new Error(`status ${status}`), { status });
+const ready = { status: "READY", overall: 80 } as Report;
+
+test("the report survives a 404 right after the session ends", async () => {
+  const get = vi.fn<() => Promise<Report>>()
+    .mockRejectedValueOnce(failure(404)).mockResolvedValueOnce({ status: "SCORING" }).mockResolvedValue(ready);
+  const result = waitForReport(get, new AbortController().signal);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(await result).toBe(ready);
+  expect(get).toHaveBeenCalledTimes(3);
+});
+
+test.each([[404, 5], [500, 1]])("a lasting %i is reported after %i tries", async (status, tries) => {
+  const get = vi.fn<() => Promise<Report>>().mockRejectedValue(failure(status));
+  const result = expect(waitForReport(get, new AbortController().signal)).rejects.toThrow(`status ${status}`);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await result;
+  expect(get).toHaveBeenCalledTimes(tries);
+});
+
+test("leaving the report page stops the polling", async () => {
+  const get = vi.fn<() => Promise<Report>>().mockResolvedValue({ status: "SCORING" });
+  const page = new AbortController();
+  const result = waitForReport(get, page.signal);
+  await vi.advanceTimersByTimeAsync(0);
+  page.abort();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(await result).toBeNull();
+  expect(get).toHaveBeenCalledTimes(1);
 });

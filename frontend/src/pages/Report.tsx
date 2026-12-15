@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getReport } from "../api";
 import CodeEditor from "../CodeEditor";
 import { formatTime, LANGUAGE_NAMES } from "../interview";
+import { waitForReport } from "../report";
 import type { Report } from "../types";
 import { Icon, Rich } from "../ui";
 
@@ -15,24 +16,16 @@ export default function ReportPage({ sessionId }: { sessionId: string }) {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    let stopped = false;
-    async function load() {
-      try {
-        const result = await getReport(sessionId);
-        if (stopped) return;
-        if (result.status === "READY") setReport(result);
-        else timer = setTimeout(load, 2000);
-      } catch (e) {
-        if (!stopped) setError((e as Error).message);
-      }
-    }
-    void load();
-    return () => { stopped = true; clearTimeout(timer); };
+    const page = new AbortController();
+    waitForReport(() => getReport(sessionId), page.signal).then(
+      (result) => { if (!page.signal.aborted) setReport(result); },
+      (e: Error) => { if (!page.signal.aborted) setError(e.message); },
+    );
+    return () => page.abort();
   }, [sessionId]);
 
   if (error) return <main className="center"><p className="error" role="alert">{error}</p><a href="#/">Back to setup</a></main>;
-  if (!report) return <main className="center"><span className="dots" aria-hidden="true"><i /><i /><i /></span><h1>Scoring your interview</h1><p className="muted">This usually takes less than a minute.</p></main>;
+  if (!report) return <main className="center"><span className="dots" aria-hidden="true"><i /><i /><i /></span><h1>Scoring your interview</h1><p className="muted">We run your final code against every test first, so this can take up to two minutes.</p></main>;
 
   return (
     <main className="report">

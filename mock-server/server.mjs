@@ -15,7 +15,7 @@ const QUESTION = {
   questionId: "two-sum-stdin",
   title: "Pair with target sum",
   statement:
-    "Given a list of integers and a target, find two different positions whose values add up to the target. Print the two zero-based positions in increasing order, separated by a space.\n\nThe first line has n and target. The second line has n integers. Exactly one answer exists.",
+    "Given a list of integers and a target, find two different positions whose values add up to the target. Print the two zero-based positions in increasing order, separated by a space.\n\n- Each position is used **once**.\n- Exactly one answer exists.\n\n### Input\nThe first line has `n` and `target`. The second line has `n` integers.\n\n### Output\nThe two positions on one line.",
   constraints: ["2 ≤ n ≤ 100,000", "Values fit in a 32-bit signed integer"],
   examples: [{ input: "4 9\n2 7 11 15", output: "0 1", explanation: "2 + 7 = 9" }],
 };
@@ -139,7 +139,10 @@ const server = http.createServer(async (req, res) => {
     return json(200, { status: "ENDED" });
   }
   if (req.method === "GET" && action === "report") {
-    return session.status === "ENDED" ? json(200, report(session)) : json(409, { message: "Interview still running" });
+    if (session.status !== "ENDED") return json(409, { message: "Interview still running" });
+    // The real API can answer 404 for a moment before the report exists.
+    if (Date.now() - session.endedAt < 1000) return json(404, { message: "No report yet" });
+    return json(200, report(session));
   }
   json(404, { message: "Not found" });
 });
