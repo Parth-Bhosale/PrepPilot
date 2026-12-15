@@ -50,13 +50,21 @@ Parameters:
   ModelId:
     Type: String
     Default: anthropic.claude-opus-5-5
-    Description: Bedrock model for question generation and grading.
+    Description: >-
+      Bedrock model for question generation and grading. An inference profile such as us.anthropic.claude-opus-4-6-v1
+      uses the older Bedrock service, for accounts without access to the newest models.
+  GenerationEffort:
+    Type: String
+    Default: high
+    AllowedValues: [low, medium, high]
+    Description: Effort for writing questions. Use low with Claude Opus 4.6, which runs out of output tokens above it.
   FallbackModelId:
     Type: String
     Default: anthropic.claude-opus-4-8
     Description: Model retried when the main model declines a request. Empty turns the fallback off.
 
 Conditions:
+  UsesMantle: !Equals [!Select [0, !Split [".", !Ref ModelId]], anthropic]
   HasValidation: !And [!Not [!Equals [!Ref ValidationQueueUrl, ""]], !Not [!Equals [!Ref ValidationQueueArn, ""]]]
   HasApi: !Not [!Equals [!Ref UserPoolArn, ""]]
   HasRunQueue: !And [!Not [!Equals [!Ref RunQueueUrl, ""]], !Not [!Equals [!Ref RunQueueArn, ""]]]
@@ -103,14 +111,25 @@ Resources:
     Properties:
       Description: Writes one question with Claude and checks its shape.
       Handler: generator.handler
+      Environment: {Variables: {GENERATION_EFFORT: !Ref GenerationEffort}}
       Timeout: 300
       MemorySize: 512
       Policies:
         - Statement:
-            # Claude in Amazon Bedrock (the Messages API endpoint, bedrock-mantle).
-            - Effect: Allow
-              Action: bedrock-mantle:CreateInference
-              Resource: !Sub "arn:${AWS::Partition}:bedrock-mantle:${AWS::Region}:${AWS::AccountId}:project/default"
+            # Claude in Amazon Bedrock (see questions/src/common/llm.py).
+            - !If
+              - UsesMantle
+              - Effect: Allow
+                Action: bedrock-mantle:CreateInference
+                Resource: !Sub "arn:${AWS::Partition}:bedrock-mantle:${AWS::Region}:${AWS::AccountId}:project/default"
+              # A cross-region profile needs the profile and its model in every region it routes to.
+              - Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ModelId}"
+                  - !Sub
+                    - "arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.${Name}"
+                    - Name: !Select [1, !Split ["anthropic.", !Ref ModelId]]
 
   PipelineStoreFunction:
     Type: AWS::Serverless::Function
@@ -289,7 +308,8 @@ Resources:
         AddDefaultAuthorizerToCorsPreflight: false
         Authorizers:
           CognitoAuth:
-            UserPoolArn: !Ref UserPoolArn
+            # SAM reads an empty UserPoolArn as "Lambda authorizer" and fails, even though HasApi leaves this API out.
+            UserPoolArn: !If [HasApi, !Ref UserPoolArn, !Ref AWS::NoValue]
             Identity: {Header: Authorization}
       GatewayResponses:
         DEFAULT_4XX:
@@ -474,9 +494,19 @@ Resources:
             - Effect: Allow
               Action: s3:PutObject
               Resource: [!Sub "${ReportsBucket.Arn}/reports/*", !Sub "${ReportsBucket.Arn}/code/*"]
-            - Effect: Allow
-              Action: bedrock-mantle:CreateInference
-              Resource: !Sub "arn:${AWS::Partition}:bedrock-mantle:${AWS::Region}:${AWS::AccountId}:project/default"
+            - !If
+              - UsesMantle
+              - Effect: Allow
+                Action: bedrock-mantle:CreateInference
+                Resource: !Sub "arn:${AWS::Partition}:bedrock-mantle:${AWS::Region}:${AWS::AccountId}:project/default"
+              # A cross-region profile needs the profile and its model in every region it routes to.
+              - Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ModelId}"
+                  - !Sub
+                    - "arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.${Name}"
+                    - Name: !Select [1, !Split ["anthropic.", !Ref ModelId]]
 
   MarkFailedFunction:
     Type: AWS::Serverless::Function

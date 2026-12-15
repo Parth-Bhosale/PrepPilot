@@ -6,6 +6,7 @@ Output: the question JSON in contracts/api.md, "Generated question", already
         the state machine) when the model's question breaks a rule.
 """
 import json
+import os
 
 from common import catalog, llm
 from common.log import log
@@ -142,7 +143,8 @@ def handler(event, _context):
     topic, difficulty = event["topic"], event["difficulty"]
     if topic not in catalog.TOPICS or difficulty not in catalog.DIFFICULTIES:
         raise ValueError(f"Unknown pair {topic!r} / {difficulty!r}")
-    answer = llm.ask_json(SYSTEM, build_prompt(topic, difficulty, event.get("lastError")), SCHEMA)
+    answer = llm.ask_json(SYSTEM, build_prompt(topic, difficulty, event.get("lastError")), SCHEMA,
+                          effort=os.environ.get("GENERATION_EFFORT") or "high")
     try:
         question = check(answer)
     except InvalidQuestion as error:

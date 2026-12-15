@@ -52,7 +52,8 @@ Parameters: `ValidationQueueUrl`, `ValidationQueueArn`, `RunQueueUrl` and `RunQu
 `PushEndpoint`, `ConnectionsTableName` and `UserPoolArn` from the realtime stack; `AllowedOrigins` is
 `http://localhost:5173,<SiteUrl of the realtime stack>`. Each one left empty turns its feature off.
 The `ApiUrl` output is the frontend's `VITE_REST_URL`. `ModelId` defaults to `anthropic.claude-opus-5-5`; the account
-needs access to it in the Bedrock console.
+needs access to it in the Bedrock console. An account that gets "not available for this account" can use
+`ModelId=us.anthropic.claude-opus-4-6-v1 GenerationEffort=low` instead, after submitting Anthropic's use case form once.
 
 ## How a session is scored
 
