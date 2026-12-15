@@ -5,6 +5,9 @@ The data it reads and writes is in [contracts/api.md](../contracts/api.md), "Tea
 
 | Path | What |
 |---|---|
+| `src/sessions_api.py` | Session Manager: `POST /sessions`, `POST /sessions/{id}/end`, `GET /sessions/{id}/report`, and the scheduled end |
+| `src/scoring.py` | Scoring tasks: final run of the last code, then the five scores, the report in S3 and the score in DynamoDB |
+| `statemachines/scoring.asl.json` | Final run → wait for the worker (up to 3 minutes) → score; marks the report failed if it cannot |
 | `src/generator.py` | Generate state: asks Claude for one question as strict JSON, then checks it |
 | `src/pipeline.py` | Store, failure and seed-planning tasks of the state machines |
 | `src/common/bank.py` | The bank: store a question, pick an unseen one, start a refill |
@@ -45,9 +48,24 @@ sam deploy --guided --stack-name interview-questions-dev --tags project=preppilo
   --capabilities CAPABILITY_IAM
 ```
 
-Parameters: `ValidationQueueUrl` and `ValidationQueueArn` from the runner stack, `PushEndpoint` and
-`ConnectionsTableName` from the realtime stack. `ModelId` defaults to `anthropic.claude-opus-5-5`; the account
+Parameters: `ValidationQueueUrl`, `ValidationQueueArn`, `RunQueueUrl` and `RunQueueArn` from the runner stack;
+`PushEndpoint`, `ConnectionsTableName` and `UserPoolArn` from the realtime stack; `AllowedOrigins` is
+`http://localhost:5173,<SiteUrl of the realtime stack>`. Each one left empty turns its feature off.
+The `ApiUrl` output is the frontend's `VITE_REST_URL`. `ModelId` defaults to `anthropic.claude-opus-5-5`; the account
 needs access to it in the Bedrock console.
+
+## How a session is scored
+
+Ending a session (the End button, the timer, or the scheduler at `endsAt`) starts the scoring state machine:
+
+1. **Final run.** The last saved code runs against every test, visible and hidden (`RUN#` with `source: "final"`).
+2. **Scores**, each 0 to 100: correctness is the share of tests passed; efficiency compares each passed test's
+   runtime with the reference solution's (full marks up to 1.5 times, none at 10 times; Java gets 300 ms for the
+   JVM); hint usage loses 15, 25 or 35 per nudge, concept or approach hint; code quality and communication are
+   graded by Claude against the rubric in `scoring.py`, from the code and the chat.
+3. **Report.** `overall` weighs them 35/15/10/20/20. The full report (with snapshots and chat for the replay page)
+   goes to `s3://<ReportsBucketName>/reports/<sessionId>.json`, the final code to `code/<sessionId>/`, and the
+   scores to the session's `REPORT` item and the user's `SCORE#` history.
 
 ## Seed the bank
 

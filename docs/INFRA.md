@@ -32,7 +32,7 @@ Give each parameter an empty default when you can, and turn the feature off whil
 | Value | Output of | Parameter in |
 |---|---|---|
 | `TeamTableName`, `TeamTableStreamArn` | questions | realtime, runner, agent |
-| `RunQueueName`, `RunQueueArn` | runner | realtime (Run button), agent (`run_tests`) |
+| `RunQueueName`, `RunQueueArn`, `RunQueueUrl` | runner | realtime (Run button), agent (`run_tests`), questions (Scoring's final run) |
 | `ValidationQueueUrl`, `ValidationQueueArn` | runner | questions (state machine) |
 | `AgentFunctionName` | agent | realtime |
 | `PushEndpoint`, `ConnectionsTableName` | realtime | agent, questions (pushing `question_ready`, `session_ended`) |
