@@ -15,7 +15,17 @@ Parameters:
     Type: String
     Default: "1"
     AllowedValues: ["0", "1"]
-    Description: 1 keeps one worker running. 0 stops it (Run then waits) to save money between work sessions.
+    Description: Workers kept running when idle. With 0, a run starts a worker, so it waits about 2 minutes.
+  MaxWorkers:
+    Type: Number
+    Default: 4
+    MinValue: 1
+    MaxValue: 10
+    Description: Most workers when runs back up.
+  AlarmEmail:
+    Type: String
+    Default: ""
+    Description: Email for alarms (confirm the subscription email). Empty sends none.
   SingleAz:
     Type: String
     Default: "true"
@@ -26,6 +36,7 @@ Conditions:
   HasImage: !Not [!Equals [!Ref ImageTag, ""]]
   Running: !And [!Condition HasImage, !Equals [!Ref WarmWorkers, "1"]]
   OneZone: !Equals [!Ref SingleAz, "true"]
+  HasEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
 
 Resources:
   # --- Network: private subnets only, no internet or NAT gateway ---
@@ -328,6 +339,261 @@ Resources:
           Subnets: !If [OneZone, [!Ref SubnetA], [!Ref SubnetA, !Ref SubnetB]]
           SecurityGroups: [!Ref WorkerSecurityGroup]
 
+  # --- Scaling on queue depth ---
+  # Age of the oldest waiting message, not the count: a count is often 1 for a
+  # moment even when a worker is about to take it; an age over 30 s means no one is.
+  ScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Condition: HasImage
+    Properties:
+      ServiceNamespace: ecs
+      ScalableDimension: ecs:service:DesiredCount
+      ResourceId: !Sub "service/${Cluster}/${Service.Name}"
+      MinCapacity: !Ref WarmWorkers
+      MaxCapacity: !Ref MaxWorkers
+
+  ScaleOutPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Condition: HasImage
+    Properties:
+      PolicyName: !Sub "${AWS::StackName}-scale-out"
+      PolicyType: StepScaling
+      ScalingTargetId: !Ref ScalableTarget
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 60
+        MetricAggregationType: Maximum
+        StepAdjustments:  # bounds are seconds above the alarm's 30 s
+          - {MetricIntervalLowerBound: 0, MetricIntervalUpperBound: 90, ScalingAdjustment: 1}
+          - {MetricIntervalLowerBound: 90, ScalingAdjustment: 2}
+
+  ScaleOutAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasImage
+    Properties:
+      AlarmDescription: Work has waited over 30 s for a worker. Adds workers.
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 30
+      EvaluationPeriods: 1
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref ScaleOutPolicy]
+      Metrics:
+        - Id: oldest
+          Expression: MAX([runs, checks])
+          Label: Oldest waiting message (s)
+        - Id: runs
+          ReturnData: false
+          MetricStat:
+            Metric: {Namespace: AWS/SQS, MetricName: ApproximateAgeOfOldestMessage, Dimensions: [{Name: QueueName, Value: !GetAtt RunQueue.QueueName}]}
+            Period: 60
+            Stat: Maximum
+        - Id: checks
+          ReturnData: false
+          MetricStat:
+            Metric: {Namespace: AWS/SQS, MetricName: ApproximateAgeOfOldestMessage, Dimensions: [{Name: QueueName, Value: !GetAtt ValidationQueue.QueueName}]}
+            Period: 60
+            Stat: Maximum
+
+  ScaleInPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Condition: HasImage
+    Properties:
+      PolicyName: !Sub "${AWS::StackName}-scale-in"
+      PolicyType: StepScaling
+      ScalingTargetId: !Ref ScalableTarget
+      StepScalingPolicyConfiguration:
+        AdjustmentType: ChangeInCapacity
+        Cooldown: 300
+        MetricAggregationType: Maximum
+        StepAdjustments:
+          - {MetricIntervalUpperBound: 0, ScalingAdjustment: -1}
+
+  # Nothing waiting and nothing running for 10 minutes. A worker that is
+  # stopped finishes the job in hand first (SIGTERM, StopTimeout).
+  ScaleInAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasImage
+    Properties:
+      AlarmDescription: Both queues empty for 10 minutes. Removes a worker, down to WarmWorkers.
+      ComparisonOperator: LessThanOrEqualToThreshold
+      Threshold: 0
+      EvaluationPeriods: 10
+      DatapointsToAlarm: 10
+      TreatMissingData: breaching  # idle queues can stop reporting
+      AlarmActions: [!Ref ScaleInPolicy]
+      Metrics:
+        - Id: total
+          Expression: runsWaiting + runsTaken + checksWaiting + checksTaken
+          Label: Messages waiting or running
+        - Id: runsWaiting
+          ReturnData: false
+          MetricStat:
+            Metric: {Namespace: AWS/SQS, MetricName: ApproximateNumberOfMessagesVisible, Dimensions: [{Name: QueueName, Value: !GetAtt RunQueue.QueueName}]}
+            Period: 60
+            Stat: Maximum
+        - Id: runsTaken
+          ReturnData: false
+          MetricStat:
+            Metric: {Namespace: AWS/SQS, MetricName: ApproximateNumberOfMessagesNotVisible, Dimensions: [{Name: QueueName, Value: !GetAtt RunQueue.QueueName}]}
+            Period: 60
+            Stat: Maximum
+        - Id: checksWaiting
+          ReturnData: false
+          MetricStat:
+            Metric: {Namespace: AWS/SQS, MetricName: ApproximateNumberOfMessagesVisible, Dimensions: [{Name: QueueName, Value: !GetAtt ValidationQueue.QueueName}]}
+            Period: 60
+            Stat: Maximum
+        - Id: checksTaken
+          ReturnData: false
+          MetricStat:
+            Metric: {Namespace: AWS/SQS, MetricName: ApproximateNumberOfMessagesNotVisible, Dimensions: [{Name: QueueName, Value: !GetAtt ValidationQueue.QueueName}]}
+            Period: 60
+            Stat: Maximum
+
+  # --- Alarms and dashboard ---
+  # Not encrypted: CloudWatch cannot publish to a topic using the AWS managed
+  # SNS key, and alarm messages hold no candidate data.
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+
+  AlarmEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasEmail
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
+
+  # Lets CloudWatch alarms in this account publish to the topic.
+  AlarmTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref AlarmTopic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: cloudwatch.amazonaws.com}
+            Action: sns:Publish
+            Resource: !Ref AlarmTopic
+            Condition:
+              StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
+
+  WorkerErrorFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref LogGroup
+      FilterPattern: '{ $.level = "ERROR" }'
+      MetricTransformations:
+        - {MetricNamespace: !Sub "PrepPilot/${AWS::StackName}", MetricName: WorkerErrors, MetricValue: "1"}
+
+  RunTimeFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref LogGroup
+      FilterPattern: '{ $.message = "job done" && $.queue = "run" }'
+      MetricTransformations:
+        - {MetricNamespace: !Sub "PrepPilot/${AWS::StackName}", MetricName: RunMillis, MetricValue: "$.ms", Unit: Milliseconds}
+
+  DeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A message reached a dead-letter queue, so a worker crashed on it 5 times. Check the worker logs.
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      EvaluationPeriods: 1
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      Metrics:
+        - Id: dead
+          Expression: runsDead + checksDead
+          Label: Dead-letter messages
+        - Id: runsDead
+          ReturnData: false
+          MetricStat:
+            Metric: {Namespace: AWS/SQS, MetricName: ApproximateNumberOfMessagesVisible, Dimensions: [{Name: QueueName, Value: !GetAtt RunDeadLetterQueue.QueueName}]}
+            Period: 300
+            Stat: Maximum
+        - Id: checksDead
+          ReturnData: false
+          MetricStat:
+            Metric: {Namespace: AWS/SQS, MetricName: ApproximateNumberOfMessagesVisible, Dimensions: [{Name: QueueName, Value: !GetAtt ValidationDeadLetterQueue.QueueName}]}
+            Period: 300
+            Stat: Maximum
+
+  # Also catches "no worker running": then nothing takes runs and they age.
+  RunsWaitingAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A candidate's run has waited over 2 minutes. Workers are down, scaling is stuck or the queue is overloaded.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions: [{Name: QueueName, Value: !GetAtt RunQueue.QueueName}]
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 120
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  WorkerErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The worker logged 3 or more errors in 5 minutes.
+      Namespace: !Sub "PrepPilot/${AWS::StackName}"
+      MetricName: WorkerErrors
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Ref AWS::StackName
+      DashboardBody: !Sub
+        - |
+          {"widgets": [
+            {"type": "metric", "x": 0, "y": 0, "width": 12, "height": 6, "properties": {
+              "title": "Queues", "region": "${AWS::Region}", "stat": "Maximum", "period": 60,
+              "metrics": [
+                ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${RunName}", {"label": "Runs waiting"}],
+                [".", "ApproximateNumberOfMessagesNotVisible", ".", ".", {"label": "Runs running"}],
+                [".", "ApproximateNumberOfMessagesVisible", ".", "${CheckName}", {"label": "Validations waiting"}]]}},
+            {"type": "metric", "x": 12, "y": 0, "width": 12, "height": 6, "properties": {
+              "title": "Oldest waiting run (s)", "region": "${AWS::Region}", "stat": "Maximum", "period": 60,
+              "metrics": [["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", "${RunName}"]],
+              "annotations": {"horizontal": [{"label": "Scale out", "value": 30}, {"label": "Alarm", "value": 120}]}}},
+            {"type": "metric", "x": 0, "y": 6, "width": 12, "height": 6, "properties": {
+              "title": "Run time, receive to result (ms)", "region": "${AWS::Region}", "period": 300,
+              "metrics": [
+                ["PrepPilot/${AWS::StackName}", "RunMillis", {"stat": "p50", "label": "p50"}],
+                ["...", {"stat": "p95", "label": "p95"}],
+                ["...", {"stat": "SampleCount", "label": "Runs", "yAxis": "right"}]]}},
+            {"type": "metric", "x": 12, "y": 6, "width": 12, "height": 6, "properties": {
+              "title": "Workers", "region": "${AWS::Region}", "period": 60,
+              "metrics": [
+                ["AWS/ECS", "CPUUtilization", "ClusterName", "${Cluster}", "ServiceName", "${ServiceName}", {"stat": "Average", "label": "CPU %"}],
+                [".", "MemoryUtilization", ".", ".", ".", ".", {"stat": "Average", "label": "Memory %"}]]}},
+            {"type": "metric", "x": 0, "y": 12, "width": 12, "height": 6, "properties": {
+              "title": "Problems", "region": "${AWS::Region}", "period": 300, "stat": "Sum",
+              "metrics": [
+                ["PrepPilot/${AWS::StackName}", "WorkerErrors", {"label": "Worker errors"}],
+                ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${RunDeadName}", {"stat": "Maximum", "label": "Dead runs"}],
+                [".", ".", ".", "${CheckDeadName}", {"stat": "Maximum", "label": "Dead validations"}]]}},
+            {"type": "alarm", "x": 12, "y": 12, "width": 12, "height": 6, "properties": {
+              "title": "Alarms", "alarms": ["${DeadLetterAlarm.Arn}", "${RunsWaitingAlarm.Arn}", "${WorkerErrorsAlarm.Arn}"]}}
+          ]}
+        - RunName: !GetAtt RunQueue.QueueName
+          CheckName: !GetAtt ValidationQueue.QueueName
+          RunDeadName: !GetAtt RunDeadLetterQueue.QueueName
+          CheckDeadName: !GetAtt ValidationDeadLetterQueue.QueueName
+          ServiceName: !GetAtt Service.Name
+
 Outputs:
   RunQueueName: {Value: !GetAtt RunQueue.QueueName, Description: RunQueueName parameter of the realtime stack}
   RunQueueArn: {Value: !GetAtt RunQueue.Arn, Description: For the agent's run_tests role}
@@ -338,3 +604,5 @@ Outputs:
   ClusterName: {Value: !Ref Cluster}
   ServiceName: {Value: !GetAtt Service.Name}
   LogGroupName: {Value: !Ref LogGroup}
+  AlarmTopicArn: {Value: !Ref AlarmTopic, Description: Subscribe more people here}
+  DashboardUrl: {Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards/dashboard/${AWS::StackName}"}

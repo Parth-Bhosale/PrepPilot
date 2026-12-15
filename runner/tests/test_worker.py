@@ -179,6 +179,16 @@ def test_malformed_messages_are_dropped(aws, sandbox, body):
     assert waiting(aws) == 0
 
 
+def test_job_done_log_names_the_queue(aws, sandbox, capsys):
+    put_tests(aws)
+    queue_run(aws)
+    make_worker(aws, sandbox).poll_once()
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    done = [line for line in lines if line["message"] == "job done"]
+    assert len(done) == 1 and done[0]["queue"] == "run" and isinstance(done[0]["ms"], int)
+    assert "SECRET" not in repr(lines)
+
+
 def test_put_tests_checks_the_shape():
     assert check(example_tests()) is None
     assert check([]) is not None

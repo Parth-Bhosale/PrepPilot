@@ -72,14 +72,14 @@ class Worker:
 
     def poll_once(self) -> bool:
         """Handles at most one message. Returns whether there was one."""
-        if self._take(self.run_queue, RUN_WAIT_SECONDS, self.handle_run, self.give_up_run):
+        if self._take("run", self.run_queue, RUN_WAIT_SECONDS, self.handle_run, self.give_up_run):
             return True
         if self.validation_queue and not self.stopping:
-            return self._take(self.validation_queue, VALIDATION_WAIT_SECONDS,
+            return self._take("validation", self.validation_queue, VALIDATION_WAIT_SECONDS,
                               self.handle_validation, self.give_up_validation)
         return False
 
-    def _take(self, queue: str, wait: int, handle: Callable, give_up: Callable) -> bool:
+    def _take(self, kind: str, queue: str, wait: int, handle: Callable, give_up: Callable) -> bool:
         reply = self.sqs.receive_message(
             QueueUrl=queue, MaxNumberOfMessages=1, WaitTimeSeconds=wait,
             AttributeNames=["ApproximateReceiveCount"],
@@ -103,7 +103,8 @@ class Worker:
             except Exception as error2:
                 log("ERROR", "could not record the failure", messageId=message["MessageId"], error=repr(error2))
         self.sqs.delete_message(QueueUrl=queue, ReceiptHandle=message["ReceiptHandle"])
-        log("INFO", "job done", messageId=message["MessageId"], attempt=attempt,
+        # infra/runner.yaml turns "job done" lines from the run queue into the RunMillis metric.
+        log("INFO", "job done", queue=kind, messageId=message["MessageId"], attempt=attempt,
             ms=int((time.monotonic() - started) * 1000))
         return True
 
