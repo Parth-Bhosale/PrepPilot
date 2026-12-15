@@ -1,6 +1,6 @@
 # Browser contract (draft)
 
-Owners: Parth and Riddhi (WebSocket), Pragya (REST, stored items), Aditya (run request and result).
+Owners: Parth and Riddhi (WebSocket), Pragya (REST, team table), Aditya (run request and result).
 Items marked **NEW** are not in the team plan and need the team's agreement.
 The TypeScript copy is `frontend/src/types.ts`.
 
@@ -42,21 +42,107 @@ Every message has an `action`. `code` is at most 24 KB, because API Gateway limi
 Send with `push_to_session(session_id, message)` from `backend/src/realtime/push.py`.
 Save to DynamoDB **before** pushing. A push can be missed; `sync` reads the table.
 
-## Stored items the realtime code relies on (Pragya to confirm)
+## Team table (Pragya)
 
-One table with `PK` and `SK`. `PK` is `SESSION#<sessionId>`.
+One DynamoDB table, `interview-team-<env>`, with string keys `PK` and `SK`, a stream with `NEW_AND_OLD_IMAGES`,
+point-in-time recovery, and TTL on `expiresAt`. It is created by `infra/questions.yaml`.
+IAM can only limit a role by partition key, so each kind of data has its own `PK` prefix (see `docs/INFRA.md`).
+
+### Sessions: `PK = SESSION#<sessionId>`
+
+`sessionId` is a random UUID.
 
 | SK | Fields | Written by |
 |---|---|---|
-| `META` | `userId`, `status` (`GENERATING`, `ACTIVE`, `ENDED`), `language`, `questionId`, `endsAt`, `hintsUsed`, `hintLimit` | Session Manager; agent updates `hintsUsed` |
-| `QUESTION` | `questionId`, `title`, `statement`, `constraints`, `examples`, `topic`, `difficulty`, `starterCode?` | Session Manager |
+| `META` | `userId`, `status`, `topic`, `difficulty`, `language`, `durationMinutes`, `questionId?`, `createdAt`, `startedAt?`, `endsAt?`, `endedAt?`, `endReason?`, `hintsUsed`, `hintLimit` | Session Manager; the agent updates `hintsUsed` |
+| `QUESTION` | `questionId`, `title`, `statement`, `constraints`, `examples`, `topic`, `difficulty`, `starterCode` | Session Manager or the pipeline (browser-safe copy, no tests and no solution) |
 | `CODE` | `language`, `code`, `clientTime`, `savedAt` | Realtime |
 | `SNAPSHOT#<ms>` | same as `CODE` | Realtime |
 | `CHAT#<ms>#<messageId>` | `messageId`, `role`, `text`, `createdAt` | Realtime (candidate), agent (interviewer) |
-| `RUN#<runId>` | `runId`, `status`, `source`, `language`, `code`, `testSet`, `tests`, `compileError?`, `error?`, `createdAt`, `startedAt?`, `finishedAt?` | Realtime or agent creates it, worker finishes it |
+| `HINT#<ms>#<hintId>` | `hintId`, `level` (`nudge`, `concept`, `approach`), `createdAt` | Agent. **NEW:** Scoring weighs hints by level |
+| `RUN#<runId>` | `runId`, `status`, `source`, `language`, `code`, `testSet`, `tests`, `compileError?`, `error?`, `createdAt`, `startedAt?`, `finishedAt?` | Realtime, agent or Scoring creates it, worker finishes it |
+| `REPORT` | `status` (`SCORING`, `READY`, `FAILED`), `overall?`, `scores?`, `reportKey?`, `updatedAt` | Session Manager (`SCORING`), Scoring |
 
-The table needs a stream with `NEW_AND_OLD_IMAGES`.
-`runId` is `<13 digit ms>-<8 hex>`, so runs sort by time.
+`status` in `META`:
+
+| Status | Meaning | Fields set |
+|---|---|---|
+| `GENERATING` | The bank had no unseen question, so one is being generated. The timer has not started | `createdAt` |
+| `ACTIVE` | The question is on screen and the clock runs | `questionId`, `startedAt`, `endsAt` |
+| `ENDED` | Finished by the candidate, the timer, or a failed generation | `endedAt`, `endReason` |
+
+`endReason` (also the `reason` of `session_ended`): `finished`, `time_up` or `generation_failed`.
+`hintLimit` is 3. `RUN#` `source` is `candidate`, `agent` or `final` (the run Scoring makes of the last code).
+
+### Question bank: `PK = QUESTION#<questionId>`
+
+`questionId` is `<topic slug>-<difficulty>-<8 hex>`, for example `two-pointers-easy-3f9a1c2b`. Questions never change once stored.
+
+| SK | Fields | Who reads it |
+|---|---|---|
+| `META` | everything in the session's `QUESTION` item, plus `referenceSolution` (Python), `referenceRuntimes` (`{testId: ms}`), `source` (`seed`, `refill`, `fallback`), `model`, `createdAt` | Question pipeline only |
+| `TESTS` | `tests: [{id, input, expected, hidden, category?}]` | Worker and question pipeline only |
+
+Every hidden test has a `category`. At most 20 tests per question, and all of them together at most 200 KB.
+
+### Bank index: `PK = BANK#<topic slug>#<difficulty>`
+
+| SK | Fields |
+|---|---|
+| `Q#<questionId>` | `questionId`, `createdAt` |
+| `REFILL` | `expiresAt`. A lock, so only one refill runs for a pair at a time; it expires after 15 minutes |
+
+Picking a question reads the pair's `Q#` items and the user's `SEEN#` items, so it never scans the table.
+
+### Users: `PK = USER#<userId>`
+
+`userId` is the Cognito `sub`.
+
+| SK | Fields |
+|---|---|
+| `SEEN#<questionId>` | `sessionId`, `seenAt`. Written when a question is given to the user, so they never get it twice |
+| `SCORE#<endedAt>#<sessionId>` | `topic`, `difficulty`, `overall`. History for a future progress page |
+
+### Topics
+
+The bank holds these topics. The slug is the name in lowercase with spaces as `-`.
+
+| Topic | Slug |
+|---|---|
+| Arrays and hashing | `arrays-and-hashing` |
+| Strings | `strings` |
+| Two pointers | `two-pointers` |
+| Trees | `trees` |
+| Graphs | `graphs` |
+| Dynamic programming | `dynamic-programming` |
+
+Each topic has `easy`, `medium` and `hard`, so there are 18 pairs. Seeding fills each pair to 5 questions,
+and a refill starts when a user has fewer than 2 unseen questions left in a pair.
+
+### Generated question (generator output)
+
+The generator returns this JSON, which is checked before it goes any further:
+
+```json
+{
+  "title": "Pair with target sum",
+  "statement": "Markdown. Ends with an Input section and an Output section describing stdin and stdout.",
+  "constraints": ["2 <= n <= 10^5"],
+  "examples": [{"input": "4 9\n2 7 11 15", "output": "0 1", "explanation": "2 + 7 = 9"}],
+  "referenceSolution": "Python 3 that reads stdin and prints the answer",
+  "tests": [
+    {"id": "v1", "input": "4 9\n2 7 11 15", "expected": "0 1", "hidden": false},
+    {"id": "h1", "input": "2 2\n1 1", "expected": "0 1", "hidden": true, "category": "smallest input"}
+  ]
+}
+```
+
+- 8 to 20 tests: 2 to 4 visible (ids `v1`...) and at least 6 hidden (ids `h1`...), at most 200 KB in all.
+- Every hidden test has a `category`, such as `edge case`, `smallest input`, `large input`, `duplicates`,
+  `negative numbers` or `no answer`. These are what the browser shows for a failed hidden test (feedback 2).
+- Each answer must be unique, because the worker compares output exactly.
+- `starterCode` is not generated. The pipeline adds a fixed template per language that reads stdin
+  (Java uses `class Main`).
 
 ## Running code (Aditya)
 
@@ -117,16 +203,10 @@ the server (the page already says "Your code could not be run").
 - A test without `hidden: false` is treated as hidden, and only its id, status and category reach the browser.
 - `runtimeMs` and `memoryKb` (peak) are for the efficiency score.
 
-### Where tests are kept (Pragya to confirm) **NEW**
+### Where tests are kept
 
-The worker loads a question's tests by `questionId` from the team table:
-
-| PK | SK | Fields |
-|---|---|---|
-| `QUESTION#<questionId>` | `TESTS` | `tests: [{id, input, expected, hidden, category?}]` |
-
-Only the worker's role may read this item. Every hidden test has a `category`, for example `empty input` or `large input`.
-At most 20 tests per question, and all of them together at most 200 KB, so they also fit in one validation message.
+The worker loads a question's tests from `QUESTION#<questionId>` / `TESTS` (see the team table above).
+Only the worker's role and the question pipeline may read it.
 
 ### Validating a question **NEW**
 
@@ -149,16 +229,48 @@ the bank never delays a candidate. The question is not saved yet, so its tests t
 
 Invoked asynchronously with `{sessionId, messageId}`. The candidate's message and code are already saved.
 For `run_tests`, create the `RUN#` item and queue it as above. Do not push `run_result`; the stream does that.
+For each hint, add `1` to `META.hintsUsed` (only while it is below `hintLimit`) and write a `HINT#` item with its `level`.
 
-## REST (Pragya to confirm)
+## REST (Pragya)
 
-`Authorization` holds the Cognito **ID token**. CORS must allow the CloudFront URL and `http://localhost:5173`.
+`https://<rest api>/prod`. `Authorization` holds the Cognito **ID token**; the user is its `sub`.
+CORS allows the CloudFront URL and `http://localhost:5173`. Errors are `{"message": "..."}`.
 
 | Call | Body | Response |
 |---|---|---|
-| `POST /sessions` | `topic`, `difficulty`, `language`, `durationMinutes` | `{sessionId, status}` |
-| `POST /sessions/{id}/end` | | `200`; safe to call twice |
+| `POST /sessions` | `topic`, `difficulty`, `language`, `durationMinutes` | `201 {sessionId, status}` |
+| `POST /sessions/{id}/end` | | `200 {status: "ENDED"}`; safe to call twice |
 | `GET /sessions/{id}/report` | | `{status: "SCORING"}` or the `READY` report in `types.ts` |
 
-The replay page needs `snapshots: [{at, code}]`, `chat` and `startedAt` in the report.
-Errors are `{"message": "..."}`.
+`POST /sessions`:
+
+- `topic` is one of the topics above, `difficulty` is `easy`, `medium` or `hard`, `language` is `python`, `java`
+  or `cpp`, and `durationMinutes` is 20, 30, 45 or 60. Anything else is `400`.
+- With an unseen question in the bank, the session starts `ACTIVE` with the `QUESTION` item written, and the
+  timer starts now. The page then connects and gets it in `session_state`.
+- Otherwise it starts `GENERATING`. When the question passes validation (usually 1 to 3 minutes), the pipeline
+  writes it, sets `ACTIVE` with `startedAt` and `endsAt` from that moment, and pushes `question_ready`.
+  If generation fails 3 times, the session ends with `session_ended` `{reason: "generation_failed"}`.
+
+`POST /sessions/{id}/end` sets `ENDED` (`endReason: "finished"`), pushes `session_ended`, writes `REPORT`
+`{status: "SCORING"}` and starts Scoring. The server also ends the session itself at `endsAt` plus 30 seconds
+(`endReason: "time_up"`), in case the page was closed.
+
+`GET /sessions/{id}/report`:
+
+- `{status: "SCORING"}` while Scoring runs. It runs the last saved code against every test first, so this takes
+  about 30 seconds to 2 minutes; poll every 3 seconds.
+- `404` if the session belongs to someone else, or ended before it had a question.
+- `500 {"message": ...}` if scoring failed.
+- The `READY` report is the `Report` type in `types.ts`. It comes from S3 (`reports/<sessionId>.json`), so it can
+  carry every snapshot. `scores` are 0 to 100:
+
+| Score | From |
+|---|---|
+| `correctness` | Share of all tests (visible and hidden) the final run passed |
+| `efficiency` | Runtime of each passed test against the reference solution's |
+| `hintUsage` | 100, less 15 per `nudge`, 25 per `concept` and 35 per `approach` hint |
+| `codeQuality` | Model graded against a rubric |
+| `communication` | Model graded from the chat against a rubric |
+
+`overall` is 35% correctness, 15% efficiency, 10% hint usage, 20% code quality and 20% communication.

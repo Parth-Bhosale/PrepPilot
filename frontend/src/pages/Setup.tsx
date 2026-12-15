@@ -3,7 +3,7 @@ import { createSession } from "../api";
 import { LANGUAGE_NAMES } from "../interview";
 import type { Difficulty, Language, SessionSetup } from "../types";
 
-// Placeholder list until the team settles the first question bank topics.
+// The question bank topics (contracts/api.md, "Topics").
 const TOPICS = ["Arrays and hashing", "Strings", "Two pointers", "Trees", "Graphs", "Dynamic programming"];
 const DIFFICULTIES: [Difficulty, string, string][] = [
   ["easy", "Easy", "One idea, applied directly"],
