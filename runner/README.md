@@ -10,6 +10,8 @@ Builds candidate code and runs it on a question's tests, as described in
 | `harness.py` | Builds once, runs each test, compares output, shapes results (hidden tests keep no data), validation reply |
 | `local.py` | Runs one job from a JSON file, no AWS needed |
 | `worker.py` | SQS worker: runs first, validation when idle; writes `RUN#` items and answers Step Functions |
+| `loadtest.py` | Queues many runs at once and times them; `--local` tries it without AWS |
+| `samples.py` | The two sum example's tests and solutions, for the tests and the load test |
 | `put_tests.py` | Stores a question's tests (`QUESTION#<id>` / `TESTS`) until the question pipeline does |
 | `examples/` | Two sum in Python, Java and C++ |
 | `Dockerfile` | Worker image with Python 3.12, Java 21 and g++ |
@@ -91,6 +93,29 @@ Outputs for the others: `RunQueueName` and `RunQueueArn` (Parth, and Riddhi's `r
 and `ValidationQueueArn` (Pragya's state machine). Worker logs are in the `LogGroupName` output.
 
 To stop all cost, delete the stack: `aws cloudformation delete-stack --region $REGION --stack-name $STACK`.
+
+## Load test
+
+Queues runs the way the Run button does (a `QUEUED` `RUN#` item, then an SQS message) using the two sum reference
+solutions, waits for the results and reports, per language, the time from queue to start (wait), start to finish
+(run) and queue to finish (total) at p50, p95 and max. On AWS it also records how many workers were running, to show
+when scale-out happened.
+
+```
+python3 -m runner.loadtest --table $TABLE                       # 50 runs per language, all at once
+python3 -m runner.loadtest --table $TABLE --runs 20 --spread 60 # 20 per language over a minute
+python3 -m runner.loadtest --local --runs 5                     # no AWS (needs boto3 and moto)
+```
+
+- It prints a table and saves everything to `loadtest-<time>.json` (`--out` to choose) for the report. It exits
+  with 1 if a run failed or didn't finish within `--timeout` (900 s).
+- Run items go under a `SESSION#loadtest-...` key and are deleted afterwards (`--keep` keeps them). The tests are
+  stored once under `QUESTION#loadtest-two-sum`.
+- Your credentials need DynamoDB `PutItem`, `Query` and `BatchWriteItem` on the team table, `sqs:SendMessage` on
+  the run queue, `ecs:DescribeServices` and `cloudformation:DescribeStacks`.
+- `--local` is for trying the script: a stand-in queue and table with one worker on your machine. Its times are
+  not the deployed system's, so don't put them in the report.
+- For scale-out numbers, start from one idle worker (`WarmWorkers=1`, nothing queued for 10 minutes).
 
 ## Scaling
 
