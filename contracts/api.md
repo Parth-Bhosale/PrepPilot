@@ -252,8 +252,8 @@ CORS allows the CloudFront URL and `http://localhost:5173`. Errors are `{"messag
   writes it, sets `ACTIVE` with `startedAt` and `endsAt` from that moment, and pushes `question_ready`.
   If generation fails 3 times, the session ends with `session_ended` `{reason: "generation_failed"}`.
 
-`POST /sessions/{id}/end` sets `ENDED` (`endReason: "finished"`), pushes `session_ended`, writes `REPORT`
-`{status: "SCORING"}` and starts Scoring. The server also ends the session itself at `endsAt` plus 30 seconds
+`POST /sessions/{id}/end` sets `ENDED` (`endReason: "finished"`), writes `REPORT` `{status: "SCORING"}`, then pushes
+`session_ended` (so the report exists when the page opens it) and starts Scoring. The server also ends the session itself at `endsAt` plus 30 seconds
 (`endReason: "time_up"`), in case the page was closed.
 
 `GET /sessions/{id}/report`:

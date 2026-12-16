@@ -123,3 +123,19 @@ def test_missing_token_and_unknown_routes(aws):
     event = {"httpMethod": "GET", "resource": "/sessions", "requestContext": {}}
     assert sessions_api.handler(event, None)["statusCode"] == 401
     assert call("DELETE", "/sessions")[0] == 404
+
+
+def test_the_report_status_is_saved_before_session_ended_is_pushed(aws, monkeypatch):
+    seen = []
+    monkeypatch.setattr(sessions, "push_to_session",
+                        lambda sid, message: seen.append((message["type"], db.get("SESSION#s1", "REPORT"))))
+    make_session(aws, questionId="q1")
+    call("POST", "/sessions/{id}/end", session_id="s1")
+    (kind, report), = seen
+    assert kind == "session_ended" and report["status"] == "SCORING"
+
+
+def test_a_session_without_a_question_gets_no_report(aws, pushed):
+    make_session(aws, status="GENERATING")
+    call("POST", "/sessions/{id}/end", session_id="s1")
+    assert db.get("SESSION#s1", "REPORT") is None
