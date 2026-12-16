@@ -111,3 +111,40 @@ def test_reference_failure_names_the_test(sandbox):
 def test_bad_jobs_are_rejected(job):
     with pytest.raises(BadJob):
         run_job(**job)
+
+
+def test_validation_can_take_hidden_answers_from_the_reference(sandbox):
+    code = "import sys; print(sum(map(int, sys.stdin.read().split())))"
+    tests = ONE_TEST + [dict(HIDDEN[0], input="1 2 3", expected="7")]
+    result = py(code, tests, sandbox, outputs=True)
+    assert validation_reply(result, tests=tests)["failure"]["error"] == "ReferenceFailed"
+    reply = validation_reply(result, fill=True, tests=tests)
+    visible, hidden = reply["success"]["tests"]
+    assert "output" not in visible
+    assert hidden["status"] == "PASS" and hidden["output"].strip() == "6"
+
+
+def test_filling_never_excuses_a_wrong_example_or_a_crash(sandbox):
+    tests = ONE_TEST + HIDDEN
+    wrong = validation_reply(py("print(6)", tests, sandbox, outputs=True), fill=True, tests=tests)
+    cause = wrong["failure"]["cause"]
+    assert cause.startswith("Test v1: FAIL") and "Expected: 5" in cause and "printed: 6" in cause
+    crash = validation_reply(py("print(5)\nif input() != '2 3': 1/0", tests, sandbox, outputs=True),
+                             fill=True, tests=tests)
+    assert crash["failure"]["cause"].startswith("Test h1: ERROR") and "ZeroDivisionError" in crash["failure"]["cause"]
+    silent = validation_reply(py("import sys\nif sys.stdin.read() == '2 3\\n': print(5)", tests, sandbox,
+                                 outputs=True), fill=True, tests=tests)
+    assert "printed nothing" in silent["failure"]["cause"]
+
+
+def test_filled_answers_are_capped(sandbox, monkeypatch):
+    monkeypatch.setattr(harness, "FILLED_OUTPUT_BYTES", 10)
+    tests = ONE_TEST + HIDDEN
+    reply = validation_reply(py("import sys\nprint(5 if sys.stdin.read() == '2 3\\n' else 'x' * 50)", tests,
+                                sandbox, outputs=True), fill=True, tests=tests)
+    assert "too large" in reply["failure"]["cause"]
+
+
+def test_runs_never_carry_full_outputs(sandbox):
+    result = py("print(5)", HIDDEN + ONE_TEST, sandbox)
+    assert all("output" not in t for t in result["tests"])

@@ -44,10 +44,11 @@ def main(argv=None):
     if not os.environ.get("RUNNER_SANDBOX_USER"):
         print("Note: running without the sandbox user, so the code runs as you.", file=sys.stderr)
     try:
-        result = run_job(job.get("language"), code, tests, job.get("testSet", "all"))
+        result = run_job(job.get("language"), code, tests, job.get("testSet", "all"), outputs=args.validate)
     except BadJob as error:
         sys.exit(f"Bad job: {error}")
-    print(json.dumps(validation_reply(result) if args.validate else result, indent=2, ensure_ascii=False))
+    reply = validation_reply(result, fill=job.get("fill") is True, tests=tests) if args.validate else result
+    print(json.dumps(reply, indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":

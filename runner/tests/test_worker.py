@@ -165,6 +165,21 @@ def test_validation_replies_to_step_functions(aws, sandbox, code, expected):
         assert output["passed"] is True and len(output["tests"]) == 4
 
 
+def test_validation_with_fill_returns_the_reference_answers(aws, sandbox):
+    sfn = FakeStepFunctions()
+    tests = example_tests()
+    hidden = next(t for t in tests if t.get("hidden") is not False)
+    hidden["expected"] = "wrong"
+    aws["sqs"].send_message(QueueUrl=aws["checks"], MessageBody=json.dumps(
+        {"kind": "validate", "taskToken": "token-2", "language": "python", "fill": True,
+         "code": solution("python"), "tests": tests}))
+    make_worker(aws, sandbox, sfn).poll_once()
+    (name, kw), = sfn.calls
+    assert name == "success"
+    filled = [t for t in json.loads(kw["output"])["tests"] if "output" in t]
+    assert [t["id"] for t in filled] == [hidden["id"]] and filled[0]["output"].strip() != "wrong"
+
+
 def test_expired_task_token_is_dropped(aws, sandbox):
     aws["sqs"].send_message(QueueUrl=aws["checks"], MessageBody=json.dumps(
         {"kind": "validate", "taskToken": "old", "language": "python", "code": "print(1)", "tests": example_tests()}))

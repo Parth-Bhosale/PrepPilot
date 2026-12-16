@@ -207,8 +207,9 @@ class Worker:
             log("WARN", "validation without taskToken, dropped")
             return
         try:
-            result = run_job(job.get("language"), job.get("code"), job.get("tests"), "all", sandbox=self.sandbox)
-            reply = validation_reply(result)
+            tests = job.get("tests")
+            result = run_job(job.get("language"), job.get("code"), tests, "all", sandbox=self.sandbox, outputs=True)
+            reply = validation_reply(result, fill=job.get("fill") is True, tests=tests)
         except BadJob as error:
             reply = {"failure": {"error": "BadJob", "cause": str(error)}}
         self._reply(token, reply)
