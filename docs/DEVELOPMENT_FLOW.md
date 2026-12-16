@@ -95,6 +95,13 @@ aws s3 sync frontend/dist s3://SITE_BUCKET_NAME --delete
 aws cloudfront create-invalidation --distribution-id DISTRIBUTION_ID --paths "/*"
 ```
 
+Until the Session Manager exists, sign up on the deployed site and then create a sample interview for that
+account. The script prints its link:
+
+```powershell
+backend\.venv\Scripts\python backend/tools/seed_session.py you@example.com
+```
+
 Teammates need these outputs: `UserPoolArn` (Pragya), `PushEndpoint` and `ConnectionsTableName` (Pragya and Riddhi).
 
 ## Parth's checklist
@@ -104,7 +111,7 @@ Teammates need these outputs: `UserPoolArn` (Pragya), `PushEndpoint` and `Connec
 - [x] WebSocket connect, authorizer, connection table, heartbeat, reconnect
 - [x] Template for S3, CloudFront, Cognito and the WebSocket API
 - [ ] Contract agreed by all four people
-- [ ] First deploy; sign up with a real email and connect
+- [x] First deploy; sign up with a real email and connect (test account, not the shared one)
 
 **2. Core services**
 - [x] Setup, chat, snapshots and Run button against mocks
