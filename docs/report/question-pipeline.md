@@ -46,9 +46,11 @@ weighs these 35/15/10/20/20. The report, with every code snapshot and the chat f
 
 - **Python reference only.** Candidates may answer in Java or C++, but the reference is Python, so efficiency
   allows for the slower startup of Java and compares ratios rather than absolute times.
-- **Model-written tests.** Expected outputs come from the model, so a wrong expectation fails validation and costs a
-  retry. Generating inputs and computing expected outputs from the reference would avoid that, at the cost of a more
-  complex pipeline.
+- **Reference answers for hidden tests.** The model writes every test, but a hidden test's expected output is
+  whatever the reference solution prints. Only the visible tests, the examples the model explains in the statement,
+  must match the model's own answers. That check is what makes the reference solution trustworthy, so a wrong
+  reference that still gets every example right would produce wrong hidden answers. In return a slip in a hand-worked
+  answer to a large input no longer costs a retry, the most likely reason 2 of the first 4 generations on AWS failed.
 - **Scoring waits for a final run** (up to 3 minutes when no worker is warm) so that hidden tests count even if the
   candidate never pressed Run.
 - **A random unseen question** rather than adaptive selection; the `SCORE#` history makes adaptive picking possible later.

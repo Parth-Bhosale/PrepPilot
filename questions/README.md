@@ -22,7 +22,10 @@ The data it reads and writes is in [contracts/api.md](../contracts/api.md), "Tea
    of them hidden and each hidden one tagged with a category. The schema forces valid JSON, and `generator.check`
    rejects anything that breaks a rule (missing Input/Output sections, too few hidden tests, no category, too big).
 2. **Validate.** The state sends the reference solution and tests to the runner's validation queue and waits for
-   the task token. Every expected output must match what the reference prints.
+   the task token (with `fill`). The visible tests are the statement's examples, so the reference must print their
+   expected output exactly. For hidden tests the reference solution's own answer replaces the model's hand-worked
+   one; a crash, timeout or empty answer still fails. A wrong hand-worked answer to a large hidden test is the most
+   likely reason 2 of the first 4 deployed generations failed.
 3. **Retry.** Any failure goes back to step 1 with the reason, up to 3 attempts.
 4. **Store.** The question goes into the bank with the reference runtimes (for the efficiency score). If a
    session was waiting for it, it starts there and the page gets `question_ready`.

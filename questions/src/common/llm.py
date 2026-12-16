@@ -41,14 +41,16 @@ def _get_client():
 
 def ask_json(system, prompt, schema, effort="high", max_tokens=16000):
     """Return the model's answer as a dict matching `schema`."""
-    response = _get_client().beta.messages.create(
+    # Streamed, so a long answer (a question with a large test) never hits the HTTP timeout.
+    with _get_client().beta.messages.stream(
         model=os.environ["MODEL_ID"],
         max_tokens=max_tokens,
         thinking={"type": "adaptive"},
         output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
         system=system,
         messages=[{"role": "user", "content": prompt}],
-    )
+    ) as stream:
+        response = stream.get_final_message()
     usage = getattr(response, "usage", None)
     log("INFO", "model call", model=response.model, stopReason=response.stop_reason,
         inputTokens=getattr(usage, "input_tokens", None), outputTokens=getattr(usage, "output_tokens", None))

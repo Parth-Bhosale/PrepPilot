@@ -122,7 +122,7 @@ stateDiagram-v2
   [*] --> Generate
   Generate --> Validate: valid JSON, rules met
   Generate --> CountFailure: rejected (InvalidQuestion, model error)
-  Validate --> Store: reference passes every test
+  Validate --> Store: reference passes the examples; hidden answers come from it
   Validate --> CountFailure: ReferenceFailed, BuildFailed, timeout
   CountFailure --> Generate: fewer than 3 attempts (with the reason)
   CountFailure --> GenerationFailed: 3 attempts

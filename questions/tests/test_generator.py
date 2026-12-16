@@ -1,3 +1,5 @@
+import contextlib
+
 import pytest
 
 import generator
@@ -87,10 +89,11 @@ def test_llm_rejects_refusals_and_cut_off_answers(monkeypatch, aws):
                 reply = None
 
                 @classmethod
-                def create(cls, **kwargs):
+                @contextlib.contextmanager
+                def stream(cls, **kwargs):
                     assert kwargs["output_config"]["format"]["type"] == "json_schema"
                     assert kwargs["thinking"] == {"type": "adaptive"}
-                    return cls.reply
+                    yield type("Stream", (), {"get_final_message": lambda self: cls.reply})()
 
     monkeypatch.setattr(llm, "_get_client", lambda: Client)
     Client.beta.messages.reply = FakeResponse("end_turn", '{"a": 1}')
@@ -109,3 +112,18 @@ def test_the_model_id_picks_the_bedrock_service(monkeypatch, aws, model, client)
     monkeypatch.setattr(llm, "_client", None)
     monkeypatch.setenv("MODEL_ID", model)
     assert type(llm._get_client()).__name__ == client
+
+
+@pytest.mark.parametrize("last_error, shown", [
+    ('{"Error": "ReferenceFailed", "Cause": "Test v1: FAIL\\nExpected: 5"}', "ReferenceFailed: Test v1: FAIL\nExpected: 5"),
+    ('{"Error": "InvalidQuestion", "Cause": "{\\"errorMessage\\": \\"No examples.\\", \\"errorType\\": \\"X\\"}"}',
+     "InvalidQuestion: No examples."),
+    ('{"Error": "States.Timeout"}', "States.Timeout"),
+    ("plain words", "plain words"),
+])
+def test_the_last_error_reaches_the_model_readably(last_error, shown):
+    assert generator.build_prompt("Strings", "easy", last_error).endswith(shown)
+
+
+def test_generation_asks_for_room_to_think():
+    assert generator.MAX_TOKENS > 16000
