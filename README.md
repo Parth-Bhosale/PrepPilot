@@ -31,10 +31,10 @@ Open http://localhost:5173 and sign in with any email and password.
 | `infra/` | One stack per part (realtime, runner, ...) and an example to copy | Each owner; conventions Aditya |
 | `runner/` | Code runner: sandbox, test harness, worker image | Aditya |
 | `questions/` | Question generator, bank, Session Manager REST API and Scoring | Pragya |
+| `agent/` | Interviewer agent: chat, hint tools, leak prevention and the red team suite | Riddhi |
 | `mock-server/` | Local stand-in for the rest of the system | Parth |
 | `docs/` | Architecture, development flow, infrastructure conventions | All |
 
-The interviewer agent (Riddhi) is not in the repository yet. Add it as its own top-level folder.
 How the parts fit together: [docs/architecture.md](docs/architecture.md).
 
 ## Working together

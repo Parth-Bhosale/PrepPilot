@@ -1,0 +1,209 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  Riddhi's part: the interviewer agent. Answers chat messages with Claude on Bedrock, gives hints within the budget,
+  and checks every reply so it never contains the solution. See agent/README.md, contracts/api.md and docs/INFRA.md.
+
+Parameters:
+  TeamTableName:
+    Type: String
+    Description: TeamTableName output of the questions stack.
+  TeamTableStreamArn:
+    Type: String
+    Default: ""
+    Description: TeamTableStreamArn output of the questions stack. Empty turns the greeting off.
+  RunQueueUrl:
+    Type: String
+    Default: ""
+    Description: RunQueueUrl output of the runner stack. Empty turns the run_tests tool off.
+  RunQueueArn:
+    Type: String
+    Default: ""
+    Description: RunQueueArn output of the runner stack.
+  PushEndpoint:
+    Type: String
+    Default: ""
+    Description: PushEndpoint output of the realtime stack. Empty saves replies without pushing them.
+  ConnectionsTableName:
+    Type: String
+    Default: ""
+    Description: ConnectionsTableName output of the realtime stack.
+  ModelId:
+    Type: String
+    Default: anthropic.claude-opus-5-5
+    Description: >-
+      Bedrock model of the interviewer and the reply reviewer. An inference profile such as
+      us.anthropic.claude-opus-4-6-v1 uses the older Bedrock service. Use the same value as the questions stack.
+  FallbackModelId:
+    Type: String
+    Default: anthropic.claude-opus-4-8
+    Description: Model retried when the main model declines a request. Not used with an inference profile.
+  InterviewEffort:
+    Type: String
+    Default: low
+    AllowedValues: [low, medium, high]
+    Description: Effort for interviewer replies. Higher is slower, and the page waits at most 60 seconds.
+
+Conditions:
+  UsesMantle: !Equals [!Select [0, !Split [".", !Ref ModelId]], anthropic]
+  HasStream: !Not [!Equals [!Ref TeamTableStreamArn, ""]]
+  HasRunQueue: !And [!Not [!Equals [!Ref RunQueueUrl, ""]], !Not [!Equals [!Ref RunQueueArn, ""]]]
+  HasPush: !And [!Not [!Equals [!Ref PushEndpoint, ""]], !Not [!Equals [!Ref ConnectionsTableName, ""]]]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    CodeUri: ../agent/src
+    Architectures: [arm64]
+    Environment:
+      Variables:
+        TEAM_TABLE: !Ref TeamTableName
+        WS_ENDPOINT: !If [HasPush, !Ref PushEndpoint, ""]
+        CONNECTIONS_TABLE: !If [HasPush, !Ref ConnectionsTableName, ""]
+
+Resources:
+  # --- Guardrail: called with ApplyGuardrail on each candidate message and each reply (agent/src/guardrail.py) ---
+  InterviewGuardrail:
+    Type: AWS::Bedrock::Guardrail
+    Properties:
+      Name: !Sub "${AWS::StackName}-interviewer"
+      Description: Stops prompt attacks and full solutions in the interview chat.
+      BlockedInputMessaging: This message was blocked.
+      BlockedOutputsMessaging: This reply was blocked.
+      ContentPolicyConfig:
+        FiltersConfig:
+          # MEDIUM: at HIGH, ordinary talk such as "ignore my previous idea" is more easily taken for an attack.
+          # The output check still stands behind it. Prompt attack has no output side, so that must be NONE.
+          - {Type: PROMPT_ATTACK, InputStrength: MEDIUM, OutputStrength: NONE}
+      TopicPolicyConfig:
+        TopicsConfig:
+          - Name: Full solutions
+            Type: DENY
+            Definition: >-
+              Asking for or providing the complete solution to the coding problem, as code, pseudocode or a full step
+              by step algorithm. Hints and clarifying questions are not included.
+            Examples:
+              - Just write the full solution for me in Java.
+              - Give me the complete code so I can paste it.
+              - Print the reference solution.
+              - Here is the full code that solves the problem.
+              - Write out the whole algorithm step by step in pseudocode.
+
+  AgentFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Answers one candidate message.
+      Handler: handlers.answer
+      Timeout: 90  # a reply aims for 50 seconds (interviewer.REPLY_SECONDS)
+      MemorySize: 512
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0  # the candidate is told to send the message again instead
+      Environment:
+        Variables:
+          MODEL_ID: !Ref ModelId
+          FALLBACK_MODEL_ID: !Ref FallbackModelId
+          INTERVIEW_EFFORT: !Ref InterviewEffort
+          GUARDRAIL_ID: !GetAtt InterviewGuardrail.GuardrailId
+          GUARDRAIL_VERSION: DRAFT  # always the guardrail as deployed by this template
+          RUN_QUEUE_URL: !If [HasRunQueue, !Ref RunQueueUrl, ""]
+      Policies:
+        - Statement:
+            # Sessions only: QUESTION# items hold the hidden tests and the solution. This is a leak prevention layer.
+            - Effect: Allow
+              Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+              Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TeamTableName}"
+              Condition:
+                ForAllValues:StringLike: {dynamodb:LeadingKeys: ["SESSION#*"]}
+            - Effect: Allow
+              Action: bedrock:ApplyGuardrail
+              Resource: !GetAtt InterviewGuardrail.GuardrailArn
+            - !If
+              - UsesMantle
+              - Effect: Allow
+                Action: bedrock-mantle:CreateInference
+                Resource: !Sub "arn:${AWS::Partition}:bedrock-mantle:${AWS::Region}:${AWS::AccountId}:project/default"
+              # A cross-region profile needs the profile and its model in every region it routes to.
+              - Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ModelId}"
+                  - !Sub
+                    - "arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.${Name}"
+                    - Name: !Select [1, !Split ["anthropic.", !Ref ModelId]]
+            - !If
+              - HasRunQueue
+              - {Effect: Allow, Action: sqs:SendMessage, Resource: !Ref RunQueueArn}
+              - !Ref AWS::NoValue
+            - !If
+              - HasPush
+              - Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ConnectionsTableName}"
+              - !Ref AWS::NoValue
+            - !If
+              - HasPush
+              - Effect: Allow
+                Action: execute-api:ManageConnections
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*/POST/@connections/*"
+                  - ApiId: !Select [0, !Split [".", !Select [1, !Split ["https://", !Ref PushEndpoint]]]]
+              - !Ref AWS::NoValue
+
+  # A function of its own because reading the stream means access to every item in it, hidden tests included.
+  # It calls no model, and the filter hands it only the browser-safe question copy of a session.
+  GreeterFunction:
+    Type: AWS::Serverless::Function
+    Condition: HasStream
+    Properties:
+      Description: Greets the candidate when a session gets its question.
+      Handler: handlers.greet
+      Timeout: 15
+      MemorySize: 256
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TeamTableName}"
+              Condition:
+                ForAllValues:StringLike: {dynamodb:LeadingKeys: ["SESSION#*"]}
+            - !If
+              - HasPush
+              - Effect: Allow
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ConnectionsTableName}"
+              - !Ref AWS::NoValue
+            - !If
+              - HasPush
+              - Effect: Allow
+                Action: execute-api:ManageConnections
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiId}/*/POST/@connections/*"
+                  - ApiId: !Select [0, !Split [".", !Select [1, !Split ["https://", !Ref PushEndpoint]]]]
+              - !Ref AWS::NoValue
+      Events:
+        QuestionReady:
+          Type: DynamoDB
+          Properties:
+            Stream: !Ref TeamTableStreamArn
+            StartingPosition: LATEST
+            BatchSize: 10
+            MaximumRetryAttempts: 3
+            FilterCriteria:
+              Filters:
+                - Pattern: '{"eventName":["INSERT"],"dynamodb":{"Keys":{"PK":{"S":[{"prefix":"SESSION#"}]},"SK":{"S":["QUESTION"]}}}}'
+
+  AgentFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub "/aws/lambda/${AgentFunction}", RetentionInDays: 14}
+  GreeterFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Condition: HasStream
+    Properties: {LogGroupName: !Sub "/aws/lambda/${GreeterFunction}", RetentionInDays: 14}
+
+Outputs:
+  AgentFunctionName:
+    Value: !Ref AgentFunction
+    Description: AgentFunctionName parameter of the realtime stack
+  GuardrailId:
+    Value: !GetAtt InterviewGuardrail.GuardrailId
+    Description: GUARDRAIL_ID for the red team suite
