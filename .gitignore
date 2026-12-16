@@ -11,3 +11,4 @@ samconfig.toml
 .env.*.local
 *.log
 loadtest-*.json
+redteam-*.json

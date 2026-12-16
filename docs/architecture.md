@@ -38,7 +38,9 @@ flowchart LR
   end
 
   subgraph Agent["Interviewer (Riddhi)"]
-    AG[Agent Lambda]
+    AG[Agent Lambda<br/>tools, hint policy, output check]
+    Greet[Greeter Lambda<br/>no model]
+    Guard{{Bedrock Guardrail}}
   end
 
   subgraph Runner["Code runner (Aditya)"]
@@ -71,6 +73,9 @@ flowchart LR
   RT -- run --> RQ --> W
   RT -- candidate message --> AG
   AG --> Bedrock
+  AG -- "check message and reply" --> Guard
+  AG -. "agent_message, hint_used" .-> WS
+  Table -- "stream: question ready" --> Greet -. greeting .-> WS
   AG -- run_tests --> RQ
   W -- results --> Table
   Table -- stream --> Stream -. run_result .-> WS
@@ -143,6 +148,24 @@ stateDiagram-v2
   Score --> [*]: report in S3, REPORT READY
   Score --> MarkFailed: error after retries
   MarkFailed --> [*]
+```
+
+## Answering a chat message
+
+```mermaid
+flowchart TD
+  M[Candidate message] --> G1{Guardrail:<br/>prompt attack or<br/>asks for the solution?}
+  G1 -- yes --> P[Prepared answer]
+  G1 -- no --> L[Claude with tools<br/>get_current_code, run_tests, get_failed_test,<br/>get_hint_budget, give_hint]
+  L --> C1{Code in the reply?}
+  C1 -- no --> C2{Guardrail:<br/>full solution?}
+  C2 -- no --> C3{Reviewer: more help<br/>than the hint allows?}
+  C3 -- no --> S[Save, charge the hint, push]
+  C1 -- yes --> R{First try?}
+  C2 -- yes --> R
+  C3 -- yes --> R
+  R -- "yes: stricter instructions" --> L
+  R -- no --> N[Prepared question, no hint charged]
 ```
 
 ## Keeping hidden tests secret
