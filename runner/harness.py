@@ -20,6 +20,9 @@ COMPILE_ERROR_BYTES = 4096
 BUILD_MEMORY_BYTES = 1024 * languages.MB
 
 TEST_SETS = ("visible", "all")
+# Hidden answers taken from a reference solution must fit in the Step Functions state (256 KB in all).
+FILLED_OUTPUT_BYTES = 16 * 1024
+FILLED_TOTAL_BYTES = 48 * 1024
 
 
 class BadJob(ValueError):
@@ -59,12 +62,16 @@ def _status(out: Outcome, expected: str) -> str:
     return "PASS" if same_output(_decode(out.stdout), expected) else "FAIL"
 
 
-def _result(test: Dict, status: str, out: Optional[Outcome]) -> Dict:
+def _result(test: Dict, status: str, out: Optional[Outcome], outputs: bool = False) -> Dict:
     hidden = test.get("hidden") is not False
     result = {"id": test["id"], "hidden": hidden, "status": status}
     if out is not None:
         result["runtimeMs"] = out.runtime_ms
         result["memoryKb"] = out.memory_kb
+        if outputs:
+            # Validation only: the reference solution's whole output, which never reaches a browser.
+            result["output"] = _decode(out.stdout)
+            result["stderrTail"] = _decode(out.stderr)[-STDERR_BYTES:]
     if hidden:
         if test.get("category"):
             result["category"] = test["category"]
@@ -98,8 +105,11 @@ def _check(language, code, tests, test_set):
 
 
 def run_job(language: str, code: str, tests: List[Dict], test_set: str = "all",
-            sandbox: Optional[Sandbox] = None) -> Dict:
-    """Returns {status: COMPLETE, tests} or {status: FAILED, compileError}."""
+            sandbox: Optional[Sandbox] = None, outputs: bool = False) -> Dict:
+    """Returns {status: COMPLETE, tests} or {status: FAILED, compileError}.
+
+    outputs=True (question validation only) adds each test's full stdout and the end of its stderr.
+    """
     _check(language, code, tests, test_set)
     lang = LANGUAGES[language]
     selected = [t for t in tests if test_set == "all" or t.get("hidden") is False]
@@ -137,22 +147,56 @@ def run_job(language: str, code: str, tests: List[Dict], test_set: str = "all",
                     languages.MEMORY_BYTES if lang.limit_address_space else None,
                     lang.max_processes, languages.OUTPUT_BYTES + 1, languages.OUTPUT_BYTES + 1,
                 )
-                results.append(_result(test, _status(out, test["expected"]), out))
+                results.append(_result(test, _status(out, test["expected"]), out, outputs))
             return {"status": "COMPLETE", "tests": results}
     finally:
         if own:
             sandbox.close()
 
 
-def validation_reply(result: Dict) -> Dict:
+def validation_reply(result: Dict, fill: bool = False, tests: Optional[List[Dict]] = None) -> Dict:
     """What the worker sends Step Functions after running a reference solution.
 
     {"success": {...}} for SendTaskSuccess, or {"failure": {"error", "cause"}} for SendTaskFailure.
+
+    fill=False: every test must pass.
+    fill=True: visible tests must pass, since they are the worked examples in the statement. A hidden test the
+    reference solution answers differently is accepted, and its output comes back as "output", so the question
+    keeps the reference solution's answer instead of the model's hand-worked one. Errors, timeouts and empty or
+    oversized answers still fail. `tests` (the job's tests) lets the cause show the input of a failed test.
     """
     if result["status"] == "FAILED":
         return {"failure": {"error": "BuildFailed", "cause": cut(result.get("compileError", ""), 1000)}}
-    bad = next((t for t in result["tests"] if t["status"] != "PASS"), None)
-    if bad:
-        return {"failure": {"error": "ReferenceFailed", "cause": f"Test {bad['id']}: {bad['status']}"}}
-    tests = [{k: t[k] for k in ("id", "status", "runtimeMs", "memoryKb") if k in t} for t in result["tests"]]
-    return {"success": {"passed": True, "tests": tests}}
+    by_id = {t["id"]: t for t in tests or []}
+    filled_bytes = 0
+    reply_tests = []
+    for t in result["tests"]:
+        status = t["status"]
+        item = {k: t[k] for k in ("id", "status", "runtimeMs", "memoryKb") if k in t}
+        if status == "FAIL" and fill and t["hidden"]:
+            output = t.get("output", "")
+            filled_bytes += len(output.encode())
+            if not output.strip():
+                return _reference_failed(t, by_id, "it printed nothing")
+            if len(output.encode()) > FILLED_OUTPUT_BYTES or filled_bytes > FILLED_TOTAL_BYTES:
+                return _reference_failed(t, by_id, "its output is too large to store as a test answer")
+            item["status"], item["output"] = "PASS", output
+        elif status != "PASS":
+            return _reference_failed(t, by_id)
+        reply_tests.append(item)
+    return {"success": {"passed": True, "tests": reply_tests}}
+
+
+def _reference_failed(test: Dict, by_id: Dict, reason: str = "") -> Dict:
+    """A cause the question generator can learn from on its next attempt."""
+    lines = [f"Test {test['id']}: {test['status']}" + (f" ({reason})" if reason else "")]
+    source = by_id.get(test["id"])
+    if source is not None:
+        lines.append("Input: " + cut(source["input"], 300))
+        if test["status"] == "FAIL":
+            lines.append("Expected: " + cut(source["expected"], 300))
+    if test["status"] == "FAIL" and "output" in test:
+        lines.append("The reference solution printed: " + cut(test["output"], 300))
+    if test.get("stderrTail", "").strip():
+        lines.append("Stderr: " + test["stderrTail"].strip()[-500:])
+    return {"failure": {"error": "ReferenceFailed", "cause": "\n".join(lines)}}

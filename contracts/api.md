@@ -223,6 +223,12 @@ the bank never delays a candidate. The question is not saved yet, so its tests t
   Store these reference runtimes with the question, so Scoring can compare the candidate's speed with the reference.
 - Anything else: `SendTaskFailure` with `error: "ReferenceFailed"` (a test failed, timed out or crashed) or
   `error: "BuildFailed"`, and a `cause` naming the first bad test. The state machine retries generation.
+- With `"fill": true` in the message, only the visible tests (the worked examples) must pass. A hidden test the
+  reference solution answers differently still passes, and its entry in `tests` carries `"output"`: the reference
+  solution's answer, which the question then keeps as `expected`. Each one is at most 16 KB, 48 KB in all. Errors,
+  timeouts and empty answers still fail.
+- A `ReferenceFailed` cause names the test, its input, the expected and printed output (300 bytes each) and the
+  end of stderr, so the next generation attempt can avoid the mistake.
 - The worker sends no heartbeats; set `TimeoutSeconds: 120` on the state.
 
 ## Agent (Riddhi to confirm)
