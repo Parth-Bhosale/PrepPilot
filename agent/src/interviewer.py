@@ -3,6 +3,7 @@
 This module does not know about Lambda or DynamoDB, so the red team suite runs
 exactly the same code as production (redteam/run.py).
 """
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -55,7 +56,8 @@ def _draft(system, messages, toolbox, clock, steps):
         messages.append({"role": "assistant", "content": response.content})
         calls = [block for block in response.content if block.type == "tool_use"]
         if not calls:
-            return "\n\n".join(b.text for b in response.content if b.type == "text").strip()
+            text = "\n\n".join(b.text for b in response.content if b.type == "text").strip()
+            return re.sub(r"\*\*([^*\n]+)\*\*", r"\1", text)  # the chat panel shows plain text
         results = []
         for call in calls:
             content, is_error = toolbox.call(call.name, call.input)
@@ -117,7 +119,7 @@ def reply(session_id, meta, question, chat, blocked, store, seconds=REPLY_SECOND
             if not text:
                 messages.pop()  # an empty assistant turn cannot be sent back
                 messages.append({"role": "assistant", "content": "(no reply)"})
-            messages.append({"role": "user", "content": prompts.rewrite_note(reason)})
+            messages.append({"role": "user", "content": prompts.rewrite_note(reason, granted)})
     except OutOfTime:
         result.rejections.append("out_of_time")
         log("WARN", "out of time", sessionId=session_id)

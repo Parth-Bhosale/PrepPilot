@@ -42,6 +42,20 @@ cfn-lint infra/agent.yaml     # from the repository root
 
 They use moto for AWS and a scripted model, so they need no credentials and cost nothing.
 
+## Try it in the browser
+
+The real interviewer with the local page, before anything is deployed. Sign-in, the question and the test results come
+from the mock server, so code is not really run. Needs AWS credentials that may call the model, and costs a few cents
+per message.
+
+```bash
+cd agent && AWS_PROFILE=preppilot MODEL_ID=us.anthropic.claude-opus-4-6-v1 .venv/bin/python local_server.py
+AGENT_URL=http://localhost:8788 npm --prefix mock-server start     # from the repository root
+npm --prefix frontend run dev
+```
+
+Open http://localhost:5173. The guardrail is used only if `GUARDRAIL_ID` is set.
+
 ## Deploy
 
 Needs the questions, runner and realtime stacks. From the repository root:

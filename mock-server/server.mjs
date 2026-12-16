@@ -9,6 +9,8 @@ import { randomUUID } from "node:crypto";
 import { WebSocketServer } from "ws";
 
 const PORT = 8787;
+// Optional: the real interviewer from agent/local_server.py, for example http://localhost:8788.
+const AGENT_URL = process.env.AGENT_URL;
 const sessions = new Map();
 
 const QUESTION = {
@@ -50,7 +52,29 @@ function end(session, reason) {
   send(session, { type: "session_ended", reason });
 }
 
+async function askAgent(session) {
+  try {
+    const response = await fetch(AGENT_URL, {
+      method: "POST",
+      body: JSON.stringify({
+        sessionId: session.id, language: session.language, question: session.question, chat: session.chat,
+        code: session.snapshots.at(-1)?.code ?? "", endsAt: session.endsAt, hintsUsed: session.hintsUsed,
+        hintLimit: HINTS.length, lastRun: session.lastRun && { ...session.lastRun, code: session.lastRunCode },
+      }),
+    });
+    if (!response.ok) throw new Error(`status ${response.status}`);
+    const { text, hintLevel } = await response.json();
+    if (session.status !== "ACTIVE") return;
+    say(session, text);
+    if (hintLevel) send(session, { type: "hint_used", used: ++session.hintsUsed, limit: HINTS.length, level: hintLevel });
+  } catch (error) {
+    console.error(`Agent at ${AGENT_URL} failed: ${error.message}`);
+    say(session, "The local agent did not answer. Is agent/local_server.py running?");
+  }
+}
+
 function reply(session, text) {
+  if (AGENT_URL) return askAgent(session);
   if (/hint|stuck|help/i.test(text)) {
     if (session.hintsUsed >= HINTS.length) return say(session, "You have used all your hints. Talk me through what you have so far.");
     const [level, hint] = HINTS[session.hintsUsed++];
@@ -67,6 +91,7 @@ function run(session, code) {
   session.pendingRunId = runId;
   setTimeout(() => {
     session.pendingRunId = null;
+    session.lastRunCode = code;
     session.lastRun = {
       type: "run_result", runId, status: "COMPLETE", source: "candidate",
       tests: [
@@ -171,4 +196,4 @@ server.on("upgrade", (req, socket, head) => {
   });
 });
 
-server.listen(PORT, "127.0.0.1", () => console.log(`Mock backend on http://localhost:${PORT}`));
+server.listen(PORT, "127.0.0.1", () => console.log(`Mock backend on http://localhost:${PORT}, ${AGENT_URL ? `interviewer at ${AGENT_URL}` : "scripted interviewer"}`));

@@ -21,7 +21,7 @@ def everything(table, pushed, model, guard):
 
 
 def test_reply_is_saved_and_pushed(table, pushed, model):
-    model.steps = [say("How would you start?")]
+    model.steps = [say("How would **you** start?")]
     text, turn = send(table, "Hi")
     assert text == "How would you start?" and turn["outcome"] == "sent"
     assert [m["type"] for m in pushed] == ["agent_message"]

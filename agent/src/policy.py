@@ -9,13 +9,19 @@ HINT_LEVELS = ("nudge", "concept", "approach")
 # How much a reply gives away, from least to most. "solution" is never allowed.
 HELP_LEVELS = ("none", *HINT_LEVELS, "solution")
 
+# The examples are about another problem (merging overlapping meetings), so they give nothing away themselves.
 LEVEL_GUIDE = {
-    "nudge": "Point at the part of the problem or of their code worth another look. Do not name a technique or a "
-             "data structure.",
-    "concept": "Name the idea or the data structure that helps, and why it fits. Do not say how to apply it step by "
-               "step.",
-    "approach": "Describe the main idea of the approach in one or two plain sentences. Leave the details, the edge "
-                "cases and all code to the candidate.",
+    "nudge": "One short question that points at the place worth another look: something their idea does over and over, "
+             "or a property of the input they have not used. Do not name or describe a technique, a data structure, "
+             "what to store, or what to look up. Example for a problem about merging meetings: \"You compare every "
+             "meeting with every other one. Would the order in which you look at them change how many comparisons "
+             "you need?\"",
+    "concept": "Name the idea or the data structure that helps, and stop there. Do not say what to put in it, what to "
+               "look up, or what to do at each step. Example for a problem about merging meetings: \"Think about what "
+               "sorting could do for you here.\"",
+    "approach": "Describe the main idea in one or two plain sentences. Leave the details, the edge cases and all code "
+                "to the candidate. Example for a problem about merging meetings: \"Sort them by start time, then "
+                "compare each one only with the last meeting you kept.\"",
 }
 
 
