@@ -12,8 +12,11 @@ from common import catalog, llm
 from common.log import log
 
 MAX_TESTS, MIN_HIDDEN, MIN_VISIBLE, MAX_VISIBLE = 20, 6, 2, 4
-# The contract allows 200 KB, but the whole question must also fit in a 256 KB Step Functions state.
-MAX_TEST_BYTES = 120 * 1024
+# The contract allows 200 KB, but the whole question, plus up to 48 KB of hidden answers from the reference
+# solution, must also fit in a 256 KB Step Functions state and the tests in a 256 KB SQS message.
+MAX_TEST_BYTES = 100 * 1024
+# Room for thinking and a question with a large test; the call streams, so a long answer doesn't time out.
+MAX_TOKENS = 32000
 MAX_FIELD = 20000
 
 SCHEMA = {
@@ -68,13 +71,36 @@ Write the question so that:
   6 hidden (ids h1, h2, ...; `hidden` true). Each hidden test's `category` names what it checks in a few words:
   for example "smallest input", "duplicates", "negative numbers", "no answer", "already sorted", "large input".
   Cover the edge cases of this problem, and include at least one larger input of a few hundred values so a slow
-  solution is noticeably slower. Keep all tests together under 100 KB.
-- Work out every `expected` value carefully: the reference solution is run on every test, and the question is
-  thrown away if any expected output differs from what it prints."""
+  solution is noticeably slower. Every input must follow the Input section exactly: if a line gives a count, it
+  is the number of values that follow. Keep all tests together under 90 KB.
+- The visible tests are the examples, so their `expected` must be exactly right: the reference solution is run on
+  them and the question is thrown away if it prints anything else.
+- For hidden tests, `expected` is your best answer, but the reference solution's own output replaces it, so spend
+  your effort on a correct reference solution and on inputs that follow the format, not on working out large
+  answers by hand. A hidden test still fails the question if the reference solution crashes, prints nothing or
+  runs over 1 second on it."""
 
 
 class InvalidQuestion(Exception):
     """The model's question breaks a rule; generation is retried."""
+
+
+def describe_error(last_error):
+    """The state machine passes the failure as JSON text: {"Error", "Cause"}, where a Lambda's Cause is itself
+    JSON with errorMessage. Returns the readable part."""
+    try:
+        error = json.loads(last_error)
+    except (TypeError, ValueError):
+        return str(last_error)
+    if not isinstance(error, dict):
+        return str(last_error)
+    cause = error.get("Cause") or ""
+    try:
+        cause = json.loads(cause).get("errorMessage") or cause
+    except (TypeError, ValueError, AttributeError):
+        pass
+    name = error.get("Error") or "Error"
+    return f"{name}: {cause}" if cause else name
 
 
 def build_prompt(topic, difficulty, last_error=None):
@@ -82,7 +108,7 @@ def build_prompt(topic, difficulty, last_error=None):
               f"Difficulty: {catalog.DIFFICULTY_GUIDE[difficulty]}")
     if last_error:
         prompt += ("\n\nThe previous attempt was rejected for this reason, so avoid it this time:\n"
-                   f"{str(last_error)[:1000]}")
+                   f"{describe_error(last_error)[:2000]}")
     return prompt
 
 
@@ -123,7 +149,7 @@ def check(question):
             item["category"] = category[:60]
         cleaned.append(item)
     if len(json.dumps(cleaned).encode()) > MAX_TEST_BYTES:
-        raise InvalidQuestion("The tests are larger than 120 KB.")
+        raise InvalidQuestion(f"The tests are larger than {MAX_TEST_BYTES // 1024} KB.")
     examples = [{k: e[k] for k in ("input", "output", "explanation") if e.get(k)}
                 for e in question.get("examples") or [] if e.get("input") and e.get("output")]
     if not examples:
@@ -144,7 +170,7 @@ def handler(event, _context):
     if topic not in catalog.TOPICS or difficulty not in catalog.DIFFICULTIES:
         raise ValueError(f"Unknown pair {topic!r} / {difficulty!r}")
     answer = llm.ask_json(SYSTEM, build_prompt(topic, difficulty, event.get("lastError")), SCHEMA,
-                          effort=os.environ.get("GENERATION_EFFORT") or "high")
+                          effort=os.environ.get("GENERATION_EFFORT") or "high", max_tokens=MAX_TOKENS)
     try:
         question = check(answer)
     except InvalidQuestion as error:

@@ -118,3 +118,26 @@ def test_state_machines_are_valid_json_with_known_substitutions():
     template = (Path(__file__).parents[2] / "infra" / "questions.yaml").read_text()
     for name in names:
         assert f"{name}:" in template, name
+
+
+def test_store_keeps_the_reference_answers_to_hidden_tests(aws, monkeypatch):
+    question = good_question()
+    hidden = next(t for t in question["tests"] if t["hidden"])
+    visible = next(t for t in question["tests"] if not t["hidden"])
+    state = {"topic": "Strings", "difficulty": "easy", "source": "seed", "gen": {"question": question},
+             "validation": {"passed": True, "tests": [
+                 {"id": hidden["id"], "status": "PASS", "runtimeMs": 9, "output": "42\n"},
+                 {"id": visible["id"], "status": "PASS", "runtimeMs": 8, "output": "never used"}]}}
+    question_id = pipeline.store(state, None)["questionId"]
+    tests = {t["id"]: t for t in db.get(db.question_pk(question_id), "TESTS")["tests"]}
+    assert tests[hidden["id"]]["expected"] == "42"
+    assert tests[visible["id"]]["expected"] == visible["expected"]
+    meta = db.get(db.question_pk(question_id), "META")
+    assert meta["referenceRuntimes"][hidden["id"]] == 9 and "never used" not in repr(meta)
+
+
+def test_validation_asks_the_runner_for_reference_answers():
+    import json
+    from pathlib import Path
+    machine = json.loads((Path(__file__).parent.parent / "statemachines" / "question.asl.json").read_text())
+    assert machine["States"]["Validate"]["Parameters"]["MessageBody"]["fill"] is True

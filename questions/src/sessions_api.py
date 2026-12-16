@@ -88,13 +88,11 @@ def create(event, user_id):
 
 def finish(session_id, reason):
     """End the session and start Scoring. Returns True if this call ended it."""
-    old = sessions.end_session(session_id, reason)
+    old = sessions.end_session(session_id, reason, with_report=True)
     if old is None:
         return False
     _delete_schedule(session_id)
     if old.get("questionId"):
-        db.table().put_item(Item={"PK": db.session_pk(session_id), "SK": "REPORT", "status": "SCORING",
-                                  "updatedAt": db.now_ms()})
         arn = os.environ.get("SCORING_MACHINE_ARN")
         if arn:
             boto3.client("stepfunctions").start_execution(

@@ -62,8 +62,12 @@ def deliver_generated(session_id, question_id):
     return True
 
 
-def end_session(session_id, reason):
-    """Mark the session ENDED. Returns the META before the change, or None if it had already ended."""
+def end_session(session_id, reason, with_report=False):
+    """Mark the session ENDED. Returns the META before the change, or None if it had already ended.
+
+    with_report: a session that had a question also gets REPORT {status: SCORING}, written before session_ended
+    is pushed, so the report page the browser opens next never finds the report missing.
+    """
     try:
         result = db.table().update_item(
             Key={"PK": db.session_pk(session_id), "SK": "META"},
@@ -78,11 +82,15 @@ def end_session(session_id, reason):
             return None
         raise
     log("INFO", "session ended", sessionId=session_id, reason=reason)
+    old = result["Attributes"]
+    if with_report and old.get("questionId"):
+        db.table().put_item(Item={"PK": db.session_pk(session_id), "SK": "REPORT", "status": "SCORING",
+                                  "updatedAt": db.now_ms()})
     try:
         push_to_session(session_id, {"type": "session_ended", "reason": reason})
     except Exception as error:
         log("WARN", "session_ended push failed", sessionId=session_id, error=str(error))
-    return result["Attributes"]
+    return old
 
 
 def schedule_end(session_id, ends_at):

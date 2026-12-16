@@ -29,12 +29,13 @@
     },
     "Validate": {
       "Type": "Task",
-      "Comment": "The runner runs the reference solution on every test and answers with the task token (contracts/api.md).",
+      "Comment": "The runner runs the reference solution on every test and answers with the task token (contracts/api.md). With fill, the visible tests must pass and the reference solution's answers to hidden tests come back as output.",
       "Resource": "arn:aws:states:::sqs:sendMessage.waitForTaskToken",
       "Parameters": {
         "QueueUrl": "${ValidationQueueUrl}",
         "MessageBody": {
           "kind": "validate",
+          "fill": true,
           "taskToken.$": "$$.Task.Token",
           "language": "python",
           "code.$": "$.gen.question.referenceSolution",
