@@ -130,7 +130,7 @@ class LoadTest:
 
     def run(self, languages: List[str], runs: int, spread: float, timeout: float, keep: bool) -> Dict:
         self.store_tests()
-        started = time.monotonic()
+        started, started_ms = time.monotonic(), now_ms()
         self._workers_now(started)
         self.log(f"Queueing {runs} runs each of {', '.join(languages)} as session {self.session}")
         ids = self.submit(languages, runs, spread)
@@ -138,14 +138,29 @@ class LoadTest:
         elapsed = time.monotonic() - started
         if not keep:
             self.cleanup(items)
-        return summarize(items, len(ids), languages, runs, elapsed, self.workers)
+        return summarize(items, len(ids), languages, runs, elapsed, self.workers, started_ms)
 
 
-def summarize(items, expected, languages, runs, elapsed, workers) -> Dict:
+def _passed(r) -> bool:
+    return r["status"] == "COMPLETE" and all(t["status"] == "PASS" for t in r.get("tests", []))
+
+
+def run_rows(done, started_ms: int) -> List[Dict]:
+    """One row per finished run, timed from the start of the test, for the charts (runner/loadtest_charts.py)."""
+    rows = []
+    for r in done:
+        if not all(k in r for k in ("createdAt", "startedAt", "finishedAt")):
+            continue
+        created, begun, finished = int(r["createdAt"]), int(r["startedAt"]), int(r["finishedAt"])
+        rows.append({"language": r.get("language"), "queuedS": round((created - started_ms) / 1000, 2),
+                     "waitMs": begun - created, "runMs": finished - begun, "totalMs": finished - created,
+                     "passed": _passed(r)})
+    return sorted(rows, key=lambda row: row["queuedS"])
+
+
+def summarize(items, expected, languages, runs, elapsed, workers, started_ms: Optional[int] = None) -> Dict:
     def stats(rows):
-        out = {"runs": len(rows),
-               "passed": sum(r["status"] == "COMPLETE" and all(t["status"] == "PASS" for t in r.get("tests", []))
-                             for r in rows)}
+        out = {"runs": len(rows), "passed": sum(_passed(r) for r in rows)}
         out["failed"] = out["runs"] - out["passed"]
         for name, start, end in (("waitMs", "createdAt", "startedAt"), ("runMs", "startedAt", "finishedAt"),
                                  ("totalMs", "createdAt", "finishedAt")):
@@ -169,6 +184,8 @@ def summarize(items, expected, languages, runs, elapsed, workers) -> Dict:
         grew = next((w["s"] for w in workers if w["running"] > first), None)
         result["workers"] = {"atStart": first, "most": max(w["running"] for w in workers),
                              "firstScaleOutSeconds": grew, "timeline": workers}
+    if started_ms is not None:
+        result["runs"] = run_rows(done, started_ms)
     return result
 
 

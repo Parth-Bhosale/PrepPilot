@@ -11,6 +11,7 @@ Builds candidate code and runs it on a question's tests, as described in
 | `local.py` | Runs one job from a JSON file, no AWS needed |
 | `worker.py` | SQS worker: runs first, validation when idle; writes `RUN#` items and answers Step Functions |
 | `loadtest.py` | Queues many runs at once and times them; `--local` tries it without AWS |
+| `loadtest_charts.py` | Turns a saved load test result into the report's charts and table |
 | `samples.py` | The two sum example's tests and solutions, for the tests and the load test |
 | `put_tests.py` | Stores a question's tests (`QUESTION#<id>` / `TESTS`) until the question pipeline does |
 | `examples/` | Two sum in Python, Java and C++ |
@@ -25,7 +26,8 @@ python3 -m runner.local runner/examples/two_sum/python.json
 python3 -m runner.local --validate runner/examples/two_sum/python.json
 ```
 
-`--validate` prints what Step Functions would receive for a reference solution. On your own machine the code runs
+`--validate` prints what Step Functions would receive for a reference solution (add `"fill": true` to the job to
+take hidden answers from it, as the question pipeline does). On your own machine the code runs
 as you, so only run code you trust; use the image for anything else:
 
 ```
@@ -116,6 +118,19 @@ python3 -m runner.loadtest --local --runs 5                     # no AWS (needs 
 - `--local` is for trying the script: a stand-in queue and table with one worker on your machine. Its times are
   not the deployed system's, so don't put them in the report.
 - For scale-out numbers, start from one idle worker (`WarmWorkers=1`, nothing queued for 10 minutes).
+
+Charts for the report, from the saved JSON (needs matplotlib; it doesn't need AWS):
+
+```
+pip install -r runner/requirements-charts.txt
+python3 -m runner.loadtest_charts loadtest-20261216-101500.json --out docs/report/img
+```
+
+- `<name>-latency.png`: per language, the median and the p95 run split into time waiting in the queue and time
+  building and running the tests.
+- `<name>-timeline.png`: every run's total time by when its result came back, above the running and wanted worker
+  counts, so the wait drops as workers are added.
+- `<name>-table.md`: the summary table for the report.
 
 ## Scaling
 
