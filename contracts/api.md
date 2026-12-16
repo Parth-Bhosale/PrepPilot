@@ -60,6 +60,7 @@ IAM can only limit a role by partition key, so each kind of data has its own `PK
 | `SNAPSHOT#<ms>` | same as `CODE` | Realtime |
 | `CHAT#<ms>#<messageId>` | `messageId`, `role`, `text`, `createdAt` | Realtime (candidate), agent (interviewer) |
 | `HINT#<ms>#<hintId>` | `hintId`, `level` (`nudge`, `concept`, `approach`), `createdAt` | Agent. **NEW:** Scoring weighs hints by level |
+| `TURN#<messageId>` | `messageId`, `outcome` (`started`, `sent`, `rewritten`, `canned`, `input_blocked`, `error`, `skipped`), `tools`, `rejections`, `hintLevel`, `ms`, `createdAt` | Agent. **NEW:** one per candidate message, so a repeated event is not answered twice, and a log of tool calls. Never holds chat text |
 | `RUN#<runId>` | `runId`, `status`, `source`, `language`, `code`, `testSet`, `tests`, `compileError?`, `error?`, `createdAt`, `startedAt?`, `finishedAt?` | Realtime, agent or Scoring creates it, worker finishes it |
 | `REPORT` | `status` (`SCORING`, `READY`, `FAILED`), `overall?`, `scores?`, `reportKey?`, `updatedAt` | Session Manager (`SCORING`), Scoring |
 
@@ -225,11 +226,19 @@ the bank never delays a candidate. The question is not saved yet, so its tests t
   `error: "BuildFailed"`, and a `cause` naming the first bad test. The state machine retries generation.
 - The worker sends no heartbeats; set `TimeoutSeconds: 120` on the state.
 
-## Agent (Riddhi to confirm)
+## Agent (Riddhi)
 
 Invoked asynchronously with `{sessionId, messageId}`. The candidate's message and code are already saved.
 For `run_tests`, create the `RUN#` item and queue it as above. Do not push `run_result`; the stream does that.
 For each hint, add `1` to `META.hintsUsed` (only while it is below `hintLimit`) and write a `HINT#` item with its `level`.
+
+- The first hint of a session is a `nudge`, the second a `concept`, the third an `approach`. The count, the `HINT#`
+  item and the reply are written in one transaction, then `agent_message` and `hint_used` are pushed, in that order.
+- A hint is only charged when the reply really contains it. A reply that failed the output check costs nothing.
+- **NEW:** when a session gets its `QUESTION` item, the agent stack writes and pushes a greeting as a normal
+  interviewer message (`messageId` is `greeting-<sessionId>`). It reads the table's stream, so nobody has to call it.
+- Replies are plain text. Backticks mark names and values. There is never a code block.
+- A reply takes up to about 50 seconds. If something fails, the candidate is asked to send the message again.
 
 ## REST (Pragya)
 
