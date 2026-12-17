@@ -65,8 +65,8 @@ Needs Docker, the AWS CLI and credentials for the team account. Run from the rep
 
 ```
 STACK=interview-runner-dev REGION=us-east-1
-TABLE=$(aws cloudformation describe-stack-resource --region $REGION --stack-name interview-realtime-dev \
-  --logical-resource-id DevTeamTable --query StackResourceDetail.PhysicalResourceId --output text)
+TABLE=$(aws cloudformation describe-stacks --region $REGION --stack-name interview-questions-dev \
+  --query "Stacks[0].Outputs[?OutputKey=='TeamTableName'].OutputValue" --output text)   # interview-team-dev
 ```
 
 1. Network, queues and image repository, with no worker yet:
@@ -93,6 +93,25 @@ TABLE=$(aws cloudformation describe-stack-resource --region $REGION --stack-name
 
 Outputs for the others: `RunQueueName` and `RunQueueArn` (Parth, and Riddhi's `run_tests`), `ValidationQueueUrl`
 and `ValidationQueueArn` (Pragya's state machine). Worker logs are in the `LogGroupName` output.
+
+### Update the image after a code change
+
+Steps 2 and 3 only: build and push a new tag from the updated `main`, then point the stack at it. The
+parameters you don't name keep their values; ECS replaces the workers one at a time, and a run that is in progress
+finishes on the old worker.
+
+```
+git checkout main && git pull
+TAG=$(git rev-parse --short HEAD)
+aws ecr get-login-password --region $REGION | docker login --username AWS --password-stdin ${REPO%%/*}
+docker build --platform linux/arm64 -t $REPO:$TAG runner && docker push $REPO:$TAG
+aws cloudformation deploy --region $REGION --stack-name $STACK --template-file infra/runner.yaml \
+  --capabilities CAPABILITY_IAM --parameter-overrides ImageTag=$TAG
+aws ecs wait services-stable --region $REGION --cluster $(aws cloudformation describe-stacks --region $REGION \
+  --stack-name $STACK --query "Stacks[0].Outputs[?OutputKey=='ClusterName'].OutputValue" --output text) \
+  --services $(aws cloudformation describe-stacks --region $REGION --stack-name $STACK \
+  --query "Stacks[0].Outputs[?OutputKey=='ServiceName'].OutputValue" --output text)
+```
 
 To stop all cost, delete the stack: `aws cloudformation delete-stack --region $REGION --stack-name $STACK`.
 
