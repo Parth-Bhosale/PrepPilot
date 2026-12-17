@@ -81,3 +81,23 @@ aws stepfunctions start-execution --state-machine-arn <SeedMachineArn output> --
 ```
 
 Try `{"perPair": 1}` first to check the setup cheaply. Running it again only adds what is missing.
+
+## Look after the live bank
+
+`questions/tools/bank_admin.py` works on the deployed stack (`--stack`, default `interview-questions-dev`):
+
+```bash
+python3 questions/tools/bank_admin.py counts                # questions per topic and difficulty
+python3 questions/tools/bank_admin.py audit                 # questions whose tests break today's rules
+python3 questions/tools/bank_admin.py retire --title "Triple Balance" --reason "h9 and h10 list fewer values than they announce"
+python3 questions/tools/bank_admin.py top-up --per-pair 3   # fill every pair to 3; only adds what is missing
+```
+
+- `retire` removes the question's bank index item, so no new session gets it, and starts one replacement for
+  the same topic and difficulty (`--no-replace` to skip). Its `META` (marked `retired`) and `TESTS` stay, so a
+  session that already has it can still be scored.
+- `counts` and `audit` only read: `cloudformation:DescribeStacks`, and `dynamodb:Query` and `GetItem` on the team
+  table. `retire` also needs `UpdateItem`, `DeleteItem` and `states:StartExecution` on the question machine;
+  `top-up` needs `states:StartExecution` on the seed machine.
+- New questions use the model, which shares a daily token limit with the interviewer and scoring, so top up
+  well before a demo, a few pairs at a time if the limit is tight.
