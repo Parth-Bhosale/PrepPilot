@@ -21,6 +21,7 @@ The data it reads and writes is in [contracts/api.md](../contracts/api.md), "Tea
 1. **Generate.** Claude writes the statement, examples, a Python reference solution and 8 to 20 tests, 6 or more
    of them hidden and each hidden one tagged with a category. The schema forces valid JSON, and `generator.check`
    rejects anything that breaks a rule (missing Input/Output sections, too few hidden tests, no category, too big).
+   Inputs are capped at 300 values in the prompt: asked for more, the model wrote the count but not the values.
 2. **Validate.** The state sends the reference solution and tests to the runner's validation queue and waits for
    the task token (with `fill`). The visible tests are the statement's examples, so the reference must print their
    expected output exactly. For hidden tests the reference solution's own answer replaces the model's hand-worked

@@ -70,9 +70,12 @@ Write the question so that:
 - `tests` has 8 to 20 tests: 2 to 4 visible (ids v1, v2, ...; `hidden` false; `category` "example") and at least
   6 hidden (ids h1, h2, ...; `hidden` true). Each hidden test's `category` names what it checks in a few words:
   for example "smallest input", "duplicates", "negative numbers", "no answer", "already sorted", "large input".
-  Cover the edge cases of this problem, and include at least one larger input of a few hundred values so a slow
-  solution is noticeably slower. Every input must follow the Input section exactly: if a line gives a count, it
-  is the number of values that follow. Keep all tests together under 90 KB.
+  Cover the edge cases of this problem, and include one or two larger inputs of 200 to 300 values so a slow
+  solution is noticeably slower.
+- Write every input out in full, because it is sent to the program exactly as you write it. Nothing fills in values
+  you leave out, so never shorten an input or describe it. If a line gives a count, that many values must follow:
+  decide on the values first, then write their count. No test may have more than 300 values, or 300 lines, even when
+  the constraints allow far more: tests do not have to reach the limits in the constraints.
 - The visible tests are the examples, so their `expected` must be exactly right: the reference solution is run on
   them and the question is thrown away if it prints anything else.
 - For hidden tests, `expected` is your best answer, but the reference solution's own output replaces it, so spend
