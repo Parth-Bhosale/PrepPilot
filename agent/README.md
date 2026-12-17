@@ -104,6 +104,6 @@ Logs are JSON lines in `/aws/lambda/<AgentFunctionName>` and hold no chat text.
 | Log message | Meaning |
 |---|---|
 | `reply failed` | The model call failed. `error` and `status` say why, for example no access to `MODEL_ID` |
-| `reply rejected` | The output check stopped a draft. `layer` says which check, `help` the level the reviewer saw |
+| `reply rejected` | The output check stopped a draft. `layer` says which check, `help` the level the reviewer saw. The draft itself is in `rejectedDrafts` of the message's `TURN#` item in the team table |
 | `guardrail unavailable` | The guardrail could not be called. The interview goes on with the other checks |
 | `push failed` | The reply is saved, and the page gets it on its next sync |

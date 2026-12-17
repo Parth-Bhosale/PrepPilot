@@ -47,6 +47,12 @@ def test_build_error_fails_the_run(language, code, sandbox):
     assert validation_reply(result)["failure"]["error"] == "BuildFailed"
 
 
+def test_a_python_syntax_error_shows_only_the_candidates_error(sandbox):
+    message = py("def f():\nprint(1)\n", ONE_TEST, sandbox)["compileError"]
+    assert "main.py" in message and "IndentationError" in message
+    assert "Traceback" not in message and "AttributeError" not in message
+
+
 def test_hidden_tests_never_carry_their_data(sandbox):
     result = py("import sys; print(sys.stdin.read())", HIDDEN + ONE_TEST, sandbox)
     hidden, visible = result["tests"]

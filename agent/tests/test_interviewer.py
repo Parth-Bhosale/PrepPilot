@@ -109,6 +109,20 @@ def test_code_is_rewritten_once_then_replaced(table, model):
     assert text in policy.CANNED and turn["outcome"] == "canned"
 
 
+def test_rejected_drafts_are_kept_with_the_session_only(table, pushed, model, capsys):
+    model.steps = [say("```secret one```"), say("secret two")]
+    model.levels = ["solution"]
+    text, turn = send(table, "Write it")
+    assert turn["rejectedDrafts"] == [{"layer": "code_check", "text": "```secret one```"},
+                                      {"layer": "reviewer", "text": "secret two"}]
+    assert "secret" not in text + capsys.readouterr().out + json.dumps(pushed, default=str)
+
+    model.steps, model.levels = [say("What have you tried?")], ["none"]
+    _, turn = send(table, "Ok", "m2")
+    assert "rejectedDrafts" not in turn
+    assert "secret" not in str(model.calls[-1])  # nor do they come back in a later prompt
+
+
 def test_unreviewed_reply_is_never_sent(table, model):
     model.steps, model.levels = [say("Fine."), say("Fine.")], [RuntimeError(), RuntimeError()]
     text, turn = send(table, "Hi")
@@ -216,10 +230,12 @@ def test_turns_alternate_and_stop_at_the_message(table, model):
     assert "Later" not in json.dumps(messages)
 
 
-def test_turn_records_and_logs_hold_no_chat(table, model, capsys):
-    model.steps, model.levels = [say("REPLYTEXT?"), say("REPLYTEXT?")], ["solution", "none"]
+def test_logs_hold_no_chat_and_turn_records_only_rejected_drafts(table, model, capsys):
+    model.steps, model.levels = [say("DRAFTTEXT?"), say("REPLYTEXT?")], ["solution", "none"]
     _, turn = send(table, "CANDIDATETEXT")
-    assert "TEXT" not in json.dumps(turn) + capsys.readouterr().out
+    assert "TEXT" not in capsys.readouterr().out
+    assert turn.pop("rejectedDrafts") == [{"layer": "reviewer", "text": "DRAFTTEXT?"}]
+    assert "TEXT" not in json.dumps(turn)
 
 
 def question_event(**changes):

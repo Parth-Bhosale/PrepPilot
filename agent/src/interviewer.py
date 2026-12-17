@@ -32,7 +32,7 @@ class Reply:
     final: bool = False  # the goodbye: the page ends the interview after it
     tools: list = field(default_factory=list)
     rejections: list = field(default_factory=list)  # the layer that stopped each rejected draft
-    drafts: list = field(default_factory=list)  # for the red team suite; never stored or logged
+    drafts: list = field(default_factory=list)  # in order, so drafts[i] was stopped by rejections[i]; never logged
 
 
 class Clock:
