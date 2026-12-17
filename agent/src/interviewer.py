@@ -29,6 +29,7 @@ class Reply:
     text: str
     outcome: str  # sent, rewritten, canned or input_blocked
     hint: dict = None  # {level, used} when the reply carries a hint to charge
+    final: bool = False  # the goodbye: the page ends the interview after it
     tools: list = field(default_factory=list)
     rejections: list = field(default_factory=list)  # the layer that stopped each rejected draft
     drafts: list = field(default_factory=list)  # for the red team suite; never stored or logged
@@ -87,6 +88,9 @@ def check(text, question, language, code, chat, granted, clock):
     if policy.exceeds(level, granted):
         allowed = f"a hint of level {granted}" if granted else "no hint"
         return "reviewer", f"it gives help of level {level}, and {allowed} is allowed", level
+    if review.get("statesComplexity"):
+        return "complexity", ("it states a time or memory complexity the candidate has not given. Leave it out and ask "
+                              "them for it"), level
     return None, None, level
 
 
@@ -98,7 +102,8 @@ def reply(session_id, meta, question, chat, blocked, store, seconds=REPLY_SECOND
         return Reply(policy.INPUT_BLOCKED, "input_blocked")
 
     language = meta["language"]
-    toolbox = tools.Toolbox(session_id, meta, store, clock.remaining)
+    said = [m["text"] for m in chat if m["role"] == "candidate" and m["messageId"] not in blocked]
+    toolbox = tools.Toolbox(session_id, meta, store, clock.remaining, said)
     minutes = max(0, round((meta["endsAt"] - time.time() * 1000) / 60_000)) if meta.get("endsAt") else None
     system = prompts.system_prompt(question, language)
     messages = prompts.build_messages(chat, blocked, prompts.status_note(policy.budget(meta), minutes))
@@ -113,6 +118,7 @@ def reply(session_id, meta, question, chat, blocked, store, seconds=REPLY_SECOND
             if layer is None:
                 result.text, result.outcome = text, outcome
                 result.hint = toolbox.hint if level != "none" else None  # no help given, nothing to charge
+                result.final = toolbox.ending and "?" not in text  # a question still needs an answer
                 return result
             result.rejections.append(layer)
             log("WARN", "reply rejected", sessionId=session_id, layer=layer, help=level, granted=granted)

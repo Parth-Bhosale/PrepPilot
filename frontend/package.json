@@ -8,6 +8,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@aws-sdk/client-polly": "^3.1192.0",
+    "@aws-sdk/client-transcribe-streaming": "^3.1192.0",
+    "@aws-sdk/credential-provider-cognito-identity": "^3.973.1",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@fontsource-variable/schibsted-grotesk": "^5.3.1",
     "@monaco-editor/react": "^4.7.0",

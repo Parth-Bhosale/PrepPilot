@@ -5,12 +5,15 @@ const ICONS = {
   play: "M7 4.5v15l12-7.5z",
   pause: "M7 5h3.5v14H7zM13.5 5H17v14h-3.5z",
   send: "M4 12 20 4l-5 16-3.5-6.5z",
+  mic: "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3M5 11.5a7 7 0 0 0 14 0M12 18.5V22",
+  sound: "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11",
+  muted: "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5",
   sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2",
   moon: "M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z",
 };
 
 export function Icon({ name }: { name: keyof typeof ICONS }) {
-  const outline = name === "sun" || name === "moon";
+  const outline = !["play", "pause", "send"].includes(name);
   return (
     <svg className="icon" viewBox="0 0 24 24" aria-hidden="true" fill={outline ? "none" : "currentColor"}
       stroke={outline ? "currentColor" : "none"} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

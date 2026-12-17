@@ -23,6 +23,7 @@ Parameters:
     Description: Riddhi's Interviewer Agent Lambda. Empty disables chat.
   EnableVoice:
     Type: String
+    Description: Lets signed-in candidates use Transcribe and Polly. Also set VITE_IDENTITY_POOL_ID for the website.
     Default: "false"
     AllowedValues: ["true", "false"]
 
@@ -150,12 +151,13 @@ Resources:
               StringEquals: {"cognito-identity.amazonaws.com:aud": !Ref IdentityPool}
               "ForAnyValue:StringLike": {"cognito-identity.amazonaws.com:amr": authenticated}
       Policies:
-        - PolicyName: transcribe
+        - PolicyName: speech
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
+              # Neither action can be limited to a resource (Polly only to lexicons, which we do not use).
               - Effect: Allow
-                Action: transcribe:StartStreamTranscriptionWebSocket
+                Action: [transcribe:StartStreamTranscriptionWebSocket, polly:SynthesizeSpeech]
                 Resource: "*"
 
   IdentityPoolRoles:

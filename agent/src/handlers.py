@@ -52,7 +52,7 @@ def answer(event, _context):
 
     # Save before pushing (contracts/api.md): a missed push is recovered by sync.
     try:
-        message = store.save_reply(session_id, reply.text, reply.hint)
+        message = store.save_reply(session_id, reply.text, reply.hint, reply.final)
     except store.HintConflict:
         # Two messages at once asked for the same hint, or the session ended. The hint was not charged, so do not send it.
         log("WARN", "hint not charged", sessionId=session_id)

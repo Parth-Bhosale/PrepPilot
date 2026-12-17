@@ -7,7 +7,7 @@ tools, and the checks that keep it from leaking the answer.
 |---|---|
 | `src/handlers.py` | The two Lambdas: `answer` (one candidate message) and `greet` (says hello when the question is ready) |
 | `src/interviewer.py` | One reply: guardrail, tool calling loop, output check, one rewrite, prepared reply |
-| `src/tools.py` | `get_current_code`, `run_tests`, `get_failed_test`, `get_hint_budget`, `give_hint` |
+| `src/tools.py` | `get_current_code`, `run_tests`, `get_failed_test`, `get_hint_budget`, `give_hint`, `end_interview` |
 | `src/policy.py` | Hint cap and levels, and the prepared replies |
 | `src/output_check.py` | Finds code in a reply without a model |
 | `src/guardrail.py` | Amazon Bedrock Guardrails |
@@ -27,7 +27,13 @@ tools, and the checks that keep it from leaking the answer.
    A reply that could not be reviewed is not sent.
 4. **Hint budget in code.** `give_hint` grants the next level only (nudge, concept, approach) and nothing after the
    cap. The charge is a conditional write, so two messages at once cannot use one hint twice.
-5. **Red team suite.** See below.
+5. **Complexity comes from the candidate.** The reviewer also rejects a reply that states a time or memory complexity
+   they have not said.
+6. **Red team suite.** See below.
+
+The interviewer closes the interview itself. `end_interview` allows it only when the current code passes all tests and
+both complexities can be found in the candidate's own messages. The goodbye is then marked `final`, and the page ends
+the session after it.
 
 The plan describes the output check as its own Lambda. It runs inside the agent's Lambda instead, which saves a
 network hop on every reply.

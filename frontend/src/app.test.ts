@@ -3,6 +3,7 @@ import { initialState, reduce, REQUESTED } from "./interview";
 import { waitForReport } from "./report";
 import { InterviewSocket } from "./socket";
 import type { Report, RunResult } from "./types";
+import { AudioQueue, nextToSpeak, phrases, speakable, speakPaced, Transcript } from "./voice/engine";
 
 class FakeSocket {
   static OPEN = 1;
@@ -129,4 +130,60 @@ test("leaving the report page stops the polling", async () => {
   await vi.advanceTimersByTimeAsync(60_000);
   expect(await result).toBeNull();
   expect(get).toHaveBeenCalledTimes(1);
+});
+
+test("spoken replies leave out code marks and say complexities in words", () => {
+  expect(speakable("Is `seen` needed?\n\nYours is O(n^2), not O(n log(n)) or O(m²).")).toBe(
+    "Is seen needed? Yours is O of n squared, not O of n log(n) or O of m squared.");
+  expect(speakable("x".repeat(5000)).length).toBeLessThan(3000);
+});
+
+test("partial transcripts are replaced until they are final", () => {
+  const transcript = new Transcript();
+  transcript.add("I would", true);
+  transcript.add("I would sort", true);
+  expect(transcript.text).toBe("I would sort");
+  transcript.add("I would sort it.", false);
+  transcript.add("Then", true);
+  expect(transcript.text).toBe("I would sort it. Then");
+});
+
+test("audio recorded before the connection is not lost", async () => {
+  const queue = new AudioQueue();
+  queue.push(new Uint8Array([1]));
+  const got: number[] = [];
+  const reading = (async () => { for await (const chunk of queue) got.push(chunk[0]); })();
+  await Promise.resolve();
+  queue.push(new Uint8Array([2]));
+  queue.push(new Uint8Array([3]));
+  queue.close();
+  queue.push(new Uint8Array([4]));
+  await reading;
+  expect(got).toEqual([1, 2, 3]);
+});
+
+test("only a new interviewer message is read out, and only once", () => {
+  const say = (messageId: string, role: "candidate" | "interviewer") => ({ messageId, role, text: "", createdAt: 0 });
+  expect(nextToSpeak([], null)).toBeNull();
+  expect(nextToSpeak([say("a", "interviewer")], null)?.messageId).toBe("a");
+  expect(nextToSpeak([say("a", "interviewer")], "a")).toBeNull();
+  expect(nextToSpeak([say("a", "interviewer"), say("b", "candidate")], null)).toBeNull();
+});
+
+test("replies are split into sentences with pauses, longest after a question", () => {
+  expect(phrases('Hi, welcome! It is called "Pair". Use 3.5, e.g. twice. Is that fast enough?').map((p) => [p.text, p.pause])).toEqual([
+    ["Hi, welcome!", 350], ['It is called "Pair".', 500], ["Use 3.5, e.g. twice.", 500], ["Is that fast enough?", 650]]);
+});
+
+test("speech prepares one sentence ahead and stops when aborted", async () => {
+  const log: string[] = [], abort = new AbortController();
+  const done = speakPaced("One. Two. Three.", abort.signal, async (s) => {
+    log.push(`prepare ${s}`);
+    return async () => { log.push(`play ${s}`); if (s === "Two.") abort.abort(); };
+  });
+  await vi.advanceTimersByTimeAsync(499);
+  expect(log).toEqual(["prepare One.", "prepare Two.", "play One."]);
+  await vi.advanceTimersByTimeAsync(5000);
+  await done;
+  expect(log).toEqual(["prepare One.", "prepare Two.", "play One.", "prepare Three.", "play Two."]);
 });

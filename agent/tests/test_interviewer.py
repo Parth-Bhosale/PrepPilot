@@ -8,7 +8,7 @@ import llm
 import policy
 import prompts
 from common import store
-from conftest import candidate_says, say, send, tool_result, use
+from conftest import CODE, candidate_says, say, send, tool_result, use
 
 
 def hints_used():
@@ -145,6 +145,52 @@ def test_errors_still_get_a_reply(table, model):
     assert text == policy.TROUBLE and turn["outcome"] == "error"
     model.steps = [llm.ModelError("declined")]
     assert send(table, "Hi", "m2")[0] in policy.CANNED
+
+
+def finished_run(table, *statuses):
+    table.put_item(Item={"PK": "SESSION#s1", "SK": "RUN#1", "status": "COMPLETE", "testSet": "all", "code": CODE,
+                         "tests": [{"id": f"v{i}", "hidden": False, "status": s} for i, s in enumerate(statuses)]})
+
+
+GOODBYE = use("end_interview", time_complexity="Oh of N", memory_complexity="oh of n  for the map")
+
+
+def test_goodbye_is_marked_final(table, pushed, model):
+    finished_run(table, "PASS", "PASS")
+    candidate_says(table, "time is oh of n and oh of n for the map", "m0")
+    model.steps = [GOODBYE, say("Thanks, nicely explained. Good luck!")]
+    send(table, "No more questions")
+    assert pushed[-1]["final"] is True and store.list_items("s1", "CHAT#")[-1]["final"] is True
+
+
+@pytest.mark.parametrize("statuses, said, note", [
+    (("PASS", "FAIL"), "oh of n for the map", "does not pass"),
+    (("PASS",), "it is fast", "has not said this time complexity"),
+])
+def test_interview_cannot_be_closed_early(table, pushed, model, statuses, said, note):
+    finished_run(table, *statuses)
+    candidate_says(table, said, "m0")
+    model.steps = [GOODBYE, say("What is the complexity?")]
+    send(table, "Are we done?")
+    assert note in tool_result(model, 1)["note"] and "final" not in pushed[-1]
+
+
+def test_a_replaced_goodbye_or_a_question_does_not_close(table, pushed, model):
+    finished_run(table, "PASS")
+    candidate_says(table, "oh of n for the map", "m0")
+    model.steps = [GOODBYE, say("```a```"), say("```b```")]
+    send(table, "Done")
+    model.steps = [GOODBYE, say("Anything else?")]
+    send(table, "Done", "m2")
+    assert not any("final" in m for m in pushed)
+
+
+def test_complexity_is_left_to_the_candidate(table, model, monkeypatch):
+    verdicts = [{"level": "none", "statesComplexity": True}, {"level": "none", "statesComplexity": False}]
+    monkeypatch.setattr(llm, "ask_json", lambda *a, **k: verdicts.pop(0))
+    model.steps = [say("Solid, that is O(n)."), say("Solid. What is its time complexity?")]
+    text, turn = send(table, "I would use a hash map")
+    assert text == "Solid. What is its time complexity?" and turn["rejections"] == ["complexity"]
 
 
 def test_endless_tool_calls_end(table, model):
