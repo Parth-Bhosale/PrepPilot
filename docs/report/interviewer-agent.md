@@ -25,6 +25,7 @@ reads the editor, `run_tests` uses the same queue as the Run button, `get_failed
 1. *Nothing to leak.* IAM limits the agent to session items. Hidden tests and the reference solution are stored under
    another key, so no prompt can make the agent reveal them. Failed hidden tests show only a category.
 2. *Guardrail.* Bedrock Guardrails filters prompt attacks and denies full solutions, on the way in and on the way out.
+   A reply it flags is still sent if the reviewer finds no help in it, because it also flags plain refusals.
 3. *Output check.* Patterns reject code in a reply. A second model call, the reviewer, then rates how much help the
    reply gives, from none to a full solution, and code compares that with what was granted. The reply is rewritten
    once, and after that replaced by a prepared question.

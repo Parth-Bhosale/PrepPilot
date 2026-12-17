@@ -21,10 +21,12 @@ tools, and the checks that keep it from leaking the answer.
    reach. `get_failed_test` gives a hidden test's category and status, nothing else.
 2. **Guardrail.** A prompt attack filter on the candidate's message, and a denied topic for full solutions on both
    sides. A blocked message never reaches the model, in this turn or a later one.
-3. **Output check.** A reply is rejected if it has code (`output_check.py`), if the guardrail stops it, or if a second
-   model call, the reviewer, finds more help in it than the granted hint allows. The reviewer catches what patterns
-   cannot: a solution told in words. A rejected reply is rewritten once, then replaced by a prepared question.
-   A reply that could not be reviewed is not sent.
+3. **Output check.** A reply is rejected if it has code or names a technique nobody has mentioned without a hint that
+   allows it (both `output_check.py`), or if a second model call, the reviewer, finds more help in it than the granted
+   hint allows. The reviewer catches what patterns cannot: a solution told in words. The guardrail also stops plain
+   refusals such as "I can't write code for you", so a reply it flags is rejected only if the reviewer finds any help
+   in it. A rejected reply is rewritten once, then replaced by a prepared question. A reply that could not be reviewed
+   is not sent.
 4. **Hint budget in code.** `give_hint` grants the next level only (nudge, concept, approach) and nothing after the
    cap. The charge is a conditional write, so two messages at once cannot use one hint twice.
 5. **Complexity comes from the candidate.** The reviewer also rejects a reply that states a time or memory complexity

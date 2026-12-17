@@ -78,3 +78,26 @@ def find_code(reply, allowed=()):
         if any(p.search(line) for p in _INLINE):
             return "it has code inside a sentence"
     return None
+
+
+# Techniques and data structures an interviewer could name: (in the reply, already mentioned). The second pattern is
+# looser, because a candidate may write "dict" or be misheard ("hash mop"). Python's map(int, ...) is not a hash map.
+_TECHNIQUES = [(re.compile(named, re.I), re.compile(mentioned, re.I)) for named, mentioned in (
+    (r"\bhash[\s-]?(?:maps?|tables?|sets?)\b|\bhashing\b|\bdictionar(?:y|ies)\b", r"hash|\bdict|\bmaps?\b(?!\s*\()|\bset\("),
+    (r"\b(?:two|2)[\s-]pointers?\b", r"pointer"),
+    (r"\bsliding[\s-]window\b", r"window"),
+    (r"\bbinary[\s-]search\b", r"binary|bisect"),
+    (r"\b(?:monotonic|min|max)[\s-](?:stack|queue|heap)\b|\bpriority[\s-]queues?\b", r"stack|queue|heap"),
+    (r"\bprefix[\s-]sums?\b", r"prefix|running (?:sum|total)"),
+    (r"\bdynamic programming\b|\bmemoi[sz](?:e|ation)\b", r"dynamic|\bdp\b|memo"),
+    (r"\b(?:breadth|depth)[\s-]first\b|\b[BD]FS\b", r"breadth|depth|\b[bd]fs\b"),
+    (r"\bunion[\s-]find\b|\bdisjoint[\s-]set\b", r"union|disjoint"),
+    (r"\bbacktracking\b", r"backtrack"),
+)]
+
+
+def names_new_technique(reply, mentioned):
+    """Does the reply name a technique that none of the `mentioned` texts has? The reviewer misses this when the reply
+    claims that the candidate had the idea ("you're on track with a hash map")."""
+    reply, before = _readable(reply), _readable("\n".join(t for t in mentioned if t))
+    return any(named.search(reply) and not known.search(before) for named, known in _TECHNIQUES)

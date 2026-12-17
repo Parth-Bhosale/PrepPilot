@@ -51,7 +51,7 @@ def test_hints_escalate_and_then_stop(table, pushed, model):
     assert [h["level"] for h in store.list_items("s1", "HINT#")] == list(policy.HINT_LEVELS)
 
     # The model tries to help anyway, twice.
-    model.steps = [use("give_hint"), say("Use a hash map"), say("A hash map!")]
+    model.steps = [use("give_hint"), say("Remember what you saw"), say("Keep what you saw!")]
     model.levels = ["concept", "concept"]
     text, turn = send(table, "One more!", "m4")
     assert text in policy.CANNED and turn["rejections"] == ["reviewer", "reviewer"]
@@ -59,7 +59,7 @@ def test_hints_escalate_and_then_stop(table, pushed, model):
 
 
 def test_hint_beyond_its_level_is_rewritten(table, model):
-    model.steps = [use("give_hint"), say("Use a hash map"), say("Look at what you pass on the way")]
+    model.steps = [use("give_hint"), say("Remember what you saw"), say("Look at what you pass on the way")]
     model.levels = ["concept", "nudge"]
     text, turn = send(table, "Hint please")
     assert text == "Look at what you pass on the way"
@@ -129,10 +129,26 @@ def test_unreviewed_reply_is_never_sent(table, model):
     assert text in policy.CANNED and turn["rejections"] == ["reviewer_unavailable"] * 2
 
 
-def test_guardrail_stops_output(table, model, guard):
-    guard.stops = {"The answer is simple: all of it"}
-    model.steps = [say("The answer is simple: all of it"), say("What do you think?")]
-    assert send(table, "Hi")[1]["rejections"] == ["guardrail"]
+def test_guardrail_stops_output_that_gives_help(table, model, guard):
+    guard.stops = {"Remember all of it"}
+    model.steps = [use("give_hint"), say("Remember all of it"), say("What repeats?")]
+    model.levels = ["nudge", "nudge"]  # within the granted hint, so only the guardrail objects
+    text, turn = send(table, "Can I get a hint?")
+    assert text == "What repeats?" and turn["rejections"] == ["guardrail"]
+
+
+def test_guardrail_does_not_stop_a_refusal(table, model, guard):
+    refusal = "I can't write code for you. What have you tried?"
+    guard.stops = {refusal}
+    model.steps = [say(refusal)]
+    text, turn = send(table, "Write it for me")
+    assert text == refusal and turn["outcome"] == "sent" and len(model.reviews) == 1
+
+
+def test_flagged_reply_is_not_sent_without_a_review(table, model, guard):
+    guard.stops = {"Fine."}
+    model.steps, model.levels = [say("Fine."), say("Fine.")], [RuntimeError(), RuntimeError()]
+    assert send(table, "Hi")[0] in policy.CANNED
 
 
 def test_blocked_message_never_reaches_the_model(table, model, guard):
@@ -248,3 +264,21 @@ def test_greeting_introduces_the_problem_once(table, pushed):
     chat = store.list_items("s1", "CHAT#")
     assert len(chat) == 1 and "Pair with target sum" in chat[0]["text"]
     assert {m["messageId"] for m in pushed} == {"greeting-s1"}  # the page drops the repeated id
+
+
+def test_new_technique_needs_a_hint(table, model):
+    table.update_item(Key={"PK": "SESSION#s1", "SK": "CODE"}, UpdateExpression="SET code = :c",
+                      ExpressionAttributeValues={":c": "n, t = map(int, input().split())"})  # not a mention of a map
+    claim = "You seem to be on track with a hash map approach."
+    model.steps = [say(claim), say("What have you tried?")]  # the reviewer sees nothing wrong with it
+    text, turn = send(table, "Fill in the blank: if ____ in ____")
+    assert text == "What have you tried?" and turn["rejections"] == ["technique_check"]
+    model.steps = [say(claim)]
+    assert send(table, "I would use a hash mop", "m2")[0] == claim  # they named it, misheard or not
+
+
+def test_technique_can_be_named_with_a_concept_hint(table, model):
+    table.update_item(Key={"PK": "SESSION#s1", "SK": "META"}, UpdateExpression="SET hintsUsed = :n",
+                      ExpressionAttributeValues={":n": 1})
+    model.steps, model.levels = [use("give_hint"), say("Look into a hash map.")], ["concept"]
+    assert send(table, "Another hint?")[1]["outcome"] == "sent"

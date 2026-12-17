@@ -157,9 +157,9 @@ flowchart TD
   M[Candidate message] --> G1{Guardrail:<br/>prompt attack or<br/>asks for the solution?}
   G1 -- yes --> P[Prepared answer]
   G1 -- no --> L[Claude with tools<br/>get_current_code, run_tests, get_failed_test,<br/>get_hint_budget, give_hint]
-  L --> C1{Code in the reply?}
-  C1 -- no --> C2{Guardrail:<br/>full solution?}
-  C2 -- no --> C3{Reviewer: more help<br/>than the hint allows?}
+  L --> C1{Code, or a technique<br/>nobody has mentioned?}
+  C1 -- no --> C2{Reviewer: more help<br/>than the hint allows?}
+  C2 -- no --> C3{Guardrail flags it and the<br/>reviewer sees any help?}
   C3 -- no --> S[Save, charge the hint, push]
   C1 -- yes --> R{First try?}
   C2 -- yes --> R
