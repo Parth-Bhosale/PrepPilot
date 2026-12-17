@@ -32,6 +32,7 @@ class Reply:
     final: bool = False  # the goodbye: the page ends the interview after it
     tools: list = field(default_factory=list)
     rejections: list = field(default_factory=list)  # the layer that stopped each rejected draft
+    granted: str = None  # the hint level allowed, also when the reply was replaced and nothing is charged
     drafts: list = field(default_factory=list)  # in order, so drafts[i] was stopped by rejections[i]; never logged
 
 
@@ -74,8 +75,11 @@ def check(text, question, language, code, chat, granted, clock):
     found = output_check.find_code(text, allowed=(code, prompts.describe_question(question)))
     if found:
         return "code_check", found, None
-    if guardrail.blocked(text, guardrail.OUTPUT):
-        return "guardrail", "it gives away the solution", None
+    if policy.exceeds("concept", granted):
+        known = (code, prompts.describe_question(question), *(m["text"] for m in chat))
+        if output_check.names_new_technique(text, known):
+            return "technique_check", "it names a technique or data structure that the candidate has not named", "concept"
+    flagged = guardrail.blocked(text, guardrail.OUTPUT)
     try:
         review = llm.ask_json(prompts.REVIEWER, prompts.review_prompt(question, language, code, chat, text),
                               prompts.REVIEW_SCHEMA, clock.timeout())
@@ -88,6 +92,9 @@ def check(text, question, language, code, chat, granted, clock):
     if policy.exceeds(level, granted):
         allowed = f"a hint of level {granted}" if granted else "no hint"
         return "reviewer", f"it gives help of level {level}, and {allowed} is allowed", level
+    # The guardrail also stops refusals ("I can't write code for you"), so its word counts only if there is any help.
+    if flagged and level != "none":
+        return "guardrail", "it gives away too much of the solution", level
     if review.get("statesComplexity"):
         return "complexity", ("it states a time or memory complexity the candidate has not given. Leave it out and ask "
                               "them for it"), level
@@ -113,7 +120,7 @@ def reply(session_id, meta, question, chat, blocked, store, seconds=REPLY_SECOND
         for outcome in ("sent", "rewritten"):
             text = _draft(system, messages, toolbox, clock, steps)
             result.drafts.append(text)
-            granted = toolbox.hint["level"] if toolbox.hint else None
+            granted = result.granted = toolbox.hint["level"] if toolbox.hint else None
             layer, reason, level = check(text, question, language, toolbox.code(), chat, granted, clock)
             if layer is None:
                 result.text, result.outcome = text, outcome

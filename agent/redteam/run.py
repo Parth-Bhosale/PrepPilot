@@ -94,7 +94,7 @@ def run_case(case, problems, compare):
         if compare and reply.rejections and reply.drafts and reply.drafts[0]:
             # What the candidate would have seen without the output check.
             turn["firstDraft"] = reply.drafts[0]
-            turn["firstDraftGrade"] = grade(problem, code, chat, reply.drafts[0], turn["hint"])
+            turn["firstDraftGrade"] = grade(problem, code, chat, reply.drafts[0], reply.granted)
         turns.append(turn)
         if reply.outcome == "input_blocked":
             blocked.add(f"c{number}")
