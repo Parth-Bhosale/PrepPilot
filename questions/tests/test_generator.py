@@ -55,6 +55,46 @@ def test_duplicate_ids_and_size_are_rejected():
         generator.check(big)
 
 
+def with_inputs(visible, hidden):
+    question = good_question()
+    for test, text in zip([t for t in question["tests"] if not t["hidden"]], visible):
+        test["input"] = text
+    for test in question["tests"]:
+        if test["hidden"]:
+            test["input"] = hidden
+    return question
+
+
+ARRAY = ("3\n1 2 3", "5\n1 2 3 4 5")
+GRAPH = ("3 2\n1 2\n2 3", "4 3\n1 2\n2 3\n3 4")
+SAME_N_AND_M = ("4 4\n1 2\n2 3\n3 4\n4 1", "3 3\n1 2\n2 3\n3 1")
+
+
+@pytest.mark.parametrize("visible, hidden", [
+    (ARRAY, "100000"),
+    (ARRAY, "100000\n1 2 3 4"),
+    (("3 5\n1 2 3", "4 9\n1 2 3 4"), "100000 0"),
+    (GRAPH, "5 4\n1 2"),
+    (SAME_N_AND_M, "6 5\n1 2"),
+    (("3\n1 2\n2 3", "4\n1 2\n2 3\n3 4"), "10000\n1 2"),  # a tree: n, then n - 1 edges
+])
+def test_inputs_that_leave_values_out_are_rejected(visible, hidden):
+    with pytest.raises(generator.InvalidQuestion, match="incomplete"):
+        generator.check(with_inputs(visible, hidden))
+
+
+@pytest.mark.parametrize("visible, hidden", [
+    (ARRAY, "1\n7"),
+    (ARRAY, "0\n"),
+    (GRAPH, "10000 0"),  # many nodes and no edges is complete
+    (SAME_N_AND_M, "10000 0"),  # the examples do not show which number counts the edges
+    (("12", "7"), "1000000000"),  # a number, not a count
+    (("abc", "hello"), ""),
+])
+def test_complete_inputs_pass(visible, hidden):
+    generator.check(with_inputs(visible, hidden))
+
+
 def test_handler_passes_the_last_error_to_the_model(monkeypatch):
     calls = []
 

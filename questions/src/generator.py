@@ -115,6 +115,41 @@ def build_prompt(topic, difficulty, last_error=None):
     return prompt
 
 
+def _counts(text):
+    """What a count on the first line could refer to: the values on the second line, or the lines that follow."""
+    lines = text.strip().splitlines() or [""]
+    return lines[0].split(), {"values on line 2": len(lines[1].split()) if len(lines) > 1 else 0,
+                              "lines after the first": len(lines) - 1}
+
+
+def check_inputs_are_complete(tests):
+    """Reject a test that announces more than it gives, such as "100000" with no values after it.
+
+    The reference solution does not always crash on one, and then its answer to a broken input would be stored.
+    The format is free text, so it is learned from the visible tests, which are worked examples: if a number on the
+    first line matches a count (or one more than it, as for a tree's edges) in all of them, it must in every test.
+    """
+    visible = [_counts(t["input"]) for t in tests if not t["hidden"]]
+    for what in ("values on line 2", "lines after the first"):
+        readings = []  # (position on the first line, offset); several when the examples have equal numbers, as n = m
+        for position in range(min(len(first) for first, _ in visible)):
+            announced = [first[position] for first, _ in visible]
+            if len(set(announced)) < 2 or not all(a.isdecimal() for a in announced):
+                continue  # one value could match by chance
+            readings += [(position, offset) for offset in (0, 1)
+                         if all(int(a) == counts[what] + offset for a, (_, counts) in zip(announced, visible))]
+        for test in tests:
+            first, counts = _counts(test["input"])
+            missing = [(first[position], int(first[position]) - offset) for position, offset in readings
+                       if position < len(first) and first[position].isdecimal()
+                       and int(first[position]) > counts[what] + offset]
+            if readings and len(missing) == len(readings):  # wrong however the first line is read
+                number, needed = missing[0]
+                raise InvalidQuestion(
+                    f"The input of test {test['id']} is incomplete: its first line says {number}, which needs "
+                    f"{needed} {what}, but it has {counts[what]}. Write every value out, or use a smaller count.")
+
+
 def check(question):
     """Raise InvalidQuestion if the question cannot go to validation. Returns the cleaned question."""
     for field in ("title", "statement", "referenceSolution"):
@@ -153,6 +188,7 @@ def check(question):
         cleaned.append(item)
     if len(json.dumps(cleaned).encode()) > MAX_TEST_BYTES:
         raise InvalidQuestion(f"The tests are larger than {MAX_TEST_BYTES // 1024} KB.")
+    check_inputs_are_complete(cleaned)
     examples = [{k: e[k] for k in ("input", "output", "explanation") if e.get(k)}
                 for e in question.get("examples") or [] if e.get("input") and e.get("output")]
     if not examples:
