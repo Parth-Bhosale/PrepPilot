@@ -11,6 +11,8 @@ from common import store
 from common.log import log
 from common.push import push_to_session
 
+MAX_REJECTED_TEXT = 4000
+
 
 def _push(session_id, message):
     try:
@@ -65,7 +67,10 @@ def answer(event, _context):
     ms = int((time.monotonic() - started) * 1000)
     record = {"outcome": reply.outcome, "tools": reply.tools, "rejections": reply.rejections, "ms": ms,
               "hintLevel": reply.hint["level"] if reply.hint else None}
-    store.finish_turn(session_id, message_id, **record)
+    # Kept with the session, not in the logs, so a check that stops fair replies can be found.
+    rejected = [{"layer": layer, "text": text[:MAX_REJECTED_TEXT]}
+                for layer, text in zip(reply.rejections, reply.drafts)]
+    store.finish_turn(session_id, message_id, **record, **({"rejectedDrafts": rejected} if rejected else {}))
     log("INFO", "message answered", sessionId=session_id, **record)
 
 

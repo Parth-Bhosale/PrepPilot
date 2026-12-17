@@ -60,7 +60,7 @@ IAM can only limit a role by partition key, so each kind of data has its own `PK
 | `SNAPSHOT#<ms>` | same as `CODE` | Realtime |
 | `CHAT#<ms>#<messageId>` | `messageId`, `role`, `text`, `createdAt` | Realtime (candidate), agent (interviewer) |
 | `HINT#<ms>#<hintId>` | `hintId`, `level` (`nudge`, `concept`, `approach`), `createdAt` | Agent. **NEW:** Scoring weighs hints by level |
-| `TURN#<messageId>` | `messageId`, `outcome` (`started`, `sent`, `rewritten`, `canned`, `input_blocked`, `error`, `skipped`), `tools`, `rejections`, `hintLevel`, `ms`, `createdAt` | Agent. **NEW:** one per candidate message, so a repeated event is not answered twice, and a log of tool calls. Never holds chat text |
+| `TURN#<messageId>` | `messageId`, `outcome` (`started`, `sent`, `rewritten`, `canned`, `input_blocked`, `error`, `skipped`), `tools`, `rejections`, `rejectedDrafts?` (`[{layer, text}]`), `hintLevel`, `ms`, `createdAt` | Agent. **NEW:** one per candidate message, so a repeated event is not answered twice, and a log of tool calls. `rejectedDrafts` are replies the output check stopped: they may give the answer away, so never send them to the browser or a model |
 | `RUN#<runId>` | `runId`, `status`, `source`, `language`, `code`, `testSet`, `tests`, `compileError?`, `error?`, `createdAt`, `startedAt?`, `finishedAt?` | Realtime, agent or Scoring creates it, worker finishes it |
 | `REPORT` | `status` (`SCORING`, `READY`, `FAILED`), `overall?`, `scores?`, `reportKey?`, `updatedAt` | Session Manager (`SCORING`), Scoring |
 

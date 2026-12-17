@@ -18,7 +18,7 @@ _PY_CHECK = (
     "try:\n"
     "    compile(open('main.py', 'rb').read(), 'main.py', 'exec')\n"
     "except (SyntaxError, ValueError) as e:\n"
-    "    traceback.print_exception_only(type(e), e)\n"
+    "    sys.stderr.write(''.join(traceback.format_exception_only(type(e), e)))\n"
     "    sys.exit(1)\n"
 )
 
