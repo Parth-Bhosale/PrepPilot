@@ -58,6 +58,7 @@ def canned(turn_number):
 
 def greeting(question):
     title = question.get("title")
-    problem = f"Today's problem is \"{title}\". " if title else ""
-    return (f"Hi, I'm your interviewer today. {problem}Take a minute to read it, then tell me in your own words what "
-            "it asks and how you would approach it. If anything is unclear, ask me before you start coding.")
+    problem = f"We'll be working on a problem called \"{title}\". " if title else "We'll be working on one problem. "
+    return (f"Hi, welcome! I'm your interviewer today, and it's good to have you here. {problem}Take a minute to read "
+            "it, and when you're ready, tell me in your own words what it's asking. Think out loud as you go, and ask "
+            "me about anything that's unclear before you start coding.")

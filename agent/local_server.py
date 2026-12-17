@@ -36,6 +36,8 @@ class RequestStore:
 
 
 def answer(body):
+    if not body["chat"]:
+        return {"text": policy.greeting(body["question"]), "hintLevel": None}
     meta = {"questionId": body["question"]["questionId"], **{k: body[k] for k in (
         "language", "endsAt", "hintsUsed", "hintLimit")}}
     try:
@@ -44,7 +46,7 @@ def answer(body):
         log("ERROR", "reply failed", error=f"{type(error).__name__}: {error}"[:500])
         reply = interviewer.Reply(policy.TROUBLE, "error")
     log("INFO", "message answered", outcome=reply.outcome, tools=reply.tools, rejections=reply.rejections)
-    return {"text": reply.text, "hintLevel": reply.hint["level"] if reply.hint else None}
+    return {"text": reply.text, "hintLevel": reply.hint["level"] if reply.hint else None, "final": reply.final}
 
 
 class Handler(BaseHTTPRequestHandler):

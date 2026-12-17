@@ -30,7 +30,7 @@ Every message has an `action`. `code` is at most 24 KB, because API Gateway limi
 | type | Fields | Sent by |
 |---|---|---|
 | `question_ready` | `question`, `endsAt` | Pragya |
-| `agent_message` | `messageId`, `role: "interviewer"`, `text`, `createdAt` | Riddhi |
+| `agent_message` | `messageId`, `role: "interviewer"`, `text`, `createdAt`, `final?` | Riddhi |
 | `hint_used` | `used`, `limit`, `level` (`nudge`, `concept`, `approach`) | Riddhi |
 | `session_ended` | `reason` | Pragya |
 | `run_queued` | `runId` | Parth. **NEW** |
@@ -243,6 +243,9 @@ For each hint, add `1` to `META.hintsUsed` (only while it is below `hintLimit`) 
 - A hint is only charged when the reply really contains it. A reply that failed the output check costs nothing.
 - **NEW:** when a session gets its `QUESTION` item, the agent stack writes and pushes a greeting as a normal
   interviewer message (`messageId` is `greeting-<sessionId>`). It reads the table's stream, so nobody has to call it.
+- **NEW:** `final: true` on an interviewer message (pushed, stored and in `session_state`) marks the goodbye. The page lets
+  it be heard, then calls `POST /sessions/{id}/end`. The agent may only send it when the current code passes all tests
+  and the candidate has given the time and memory complexity.
 - Replies are plain text. Backticks mark names and values. There is never a code block.
 - A reply takes up to about 50 seconds. If something fails, the candidate is asked to send the message again.
 

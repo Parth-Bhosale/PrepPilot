@@ -30,8 +30,8 @@ const HINTS = [
 const send = (session, message) =>
   session.sockets.forEach((ws) => ws.readyState === 1 && ws.send(JSON.stringify(message)));
 
-function say(session, text) {
-  const message = { messageId: randomUUID(), role: "interviewer", text, createdAt: Date.now() };
+function say(session, text, final) {
+  const message = { messageId: randomUUID(), role: "interviewer", text, createdAt: Date.now(), ...(final && { final }) };
   session.chat.push(message);
   send(session, { type: "agent_message", ...message });
 }
@@ -42,6 +42,7 @@ function start(session) {
   session.question = { ...QUESTION, topic: session.topic, difficulty: session.difficulty };
   session.endsAt = Date.now() + session.durationMinutes * 60_000;
   send(session, { type: "question_ready", question: session.question, endsAt: session.endsAt });
+  if (AGENT_URL) return void askAgent(session); // with no chat yet, it greets
   setTimeout(() => say(session, "Hi, I'm your interviewer today. Take a minute to read the problem, then tell me how you would approach it."), 800);
 }
 
@@ -63,9 +64,9 @@ async function askAgent(session) {
       }),
     });
     if (!response.ok) throw new Error(`status ${response.status}`);
-    const { text, hintLevel } = await response.json();
+    const { text, hintLevel, final } = await response.json();
     if (session.status !== "ACTIVE") return;
-    say(session, text);
+    say(session, text, final);
     if (hintLevel) send(session, { type: "hint_used", used: ++session.hintsUsed, limit: HINTS.length, level: hintLevel });
   } catch (error) {
     console.error(`Agent at ${AGENT_URL} failed: ${error.message}`);

@@ -95,6 +95,17 @@ aws s3 sync frontend/dist s3://SITE_BUCKET_NAME --delete
 aws cloudfront create-invalidation --distribution-id DISTRIBUTION_ID --paths "/*"
 ```
 
+### Voice
+
+The candidate can answer by talking, and replies are read aloud. The browser calls Amazon Transcribe and Polly itself,
+with short-lived credentials for the signed-in user. What was said goes through the same chat message as typed text,
+and only replies that passed the interviewer's checks are spoken. We do not store audio.
+
+To turn it on, redeploy the realtime stack with `EnableVoice=true`, put its `IdentityPoolId` output in
+`VITE_IDENTITY_POOL_ID` in `frontend/.env.production`, then build and upload the website again. Without that value the
+page has no voice controls. `npm run dev` uses the browser's own speech features instead, which work best in Chrome
+(Chrome sends the audio to Google to recognise it).
+
 Until the Session Manager exists, sign up on the deployed site and then create a sample interview for that
 account. The script prints its link:
 
@@ -128,4 +139,5 @@ Teammates need these outputs: `UserPoolArn` (Pragya), `PushEndpoint` and `Connec
 **4. Polish and demo**
 - [ ] Report section and demo script
 - [ ] Password reset screen
-- [ ] Voice, only if everything above is done (`EnableVoice` prepares the AWS side)
+- [x] Voice against a stand-in for Transcribe and Polly
+- [ ] Voice on AWS: `EnableVoice=true`, then a real microphone in Chrome, Safari and Firefox

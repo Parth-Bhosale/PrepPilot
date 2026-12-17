@@ -191,7 +191,7 @@ export default function Interview({ sessionId }: { sessionId: string }) {
         </section>
         <Resizer label="Resize interviewer panel" axis="x" direction={-1} min={18} max={40} value={sizes.chat}
           onChange={(chat) => setSizes((s) => ({ ...s, chat }))} />
-        <Chat messages={state.chat} waiting={state.waitingForReply} hints={state.hints} disabled={!active}
+        <Chat messages={state.chat} waiting={state.waitingForReply} hints={state.hints} disabled={!active} onGoodbye={finish}
           onSend={(text) => {
             const sent = send({ action: "chat", text, ...currentCode() });
             if (sent) dispatch({ type: "chat_sent", text });

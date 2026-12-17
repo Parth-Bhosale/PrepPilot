@@ -42,4 +42,4 @@ def run_result(item):
 
 
 def chat(item):
-    return _pick(item, ("messageId", "role", "text", "createdAt"))
+    return _pick(item, ("messageId", "role", "text", "createdAt", "final"))

@@ -11,7 +11,10 @@ export interface Question {
   examples?: { input: string; output: string; explanation?: string }[];
   starterCode?: Partial<Record<Language, string>>;
 }
-export interface ChatMessage { messageId: string; role: "candidate" | "interviewer"; text: string; createdAt: number }
+export interface ChatMessage {
+  messageId: string; role: "candidate" | "interviewer"; text: string; createdAt: number;
+  final?: boolean; // the goodbye: the page ends the interview after it
+}
 export interface TestResult {
   id: string; hidden: boolean; status: "PASS" | "FAIL" | "TIMEOUT" | "ERROR";
   category?: string; runtimeMs?: number; memoryKb?: number;

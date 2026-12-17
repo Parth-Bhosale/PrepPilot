@@ -32,6 +32,14 @@ DEFINITIONS = [
     {"name": "give_hint", "input_schema": NO_INPUT,
      "description": "Ask to give one hint in your next reply. Call it when the candidate asks for a hint or for help "
                     "with the solution. Returns whether one is left and how far it may go."},
+    {"name": "end_interview",
+     "description": "Ask to close the interview with your next reply. Call it once all tests pass, they have given the "
+                    "time and memory complexity themselves, and they have no more questions. Returns whether you may.",
+     "input_schema": {"type": "object", "additionalProperties": False,
+                      "required": ["time_complexity", "memory_complexity"], "properties": {
+         "time_complexity": {"type": "string", "description": "The candidate's own words for it, copied exactly from "
+                                                              "one of their messages."},
+         "memory_complexity": {"type": "string", "description": "The same for memory."}}}},
 ]
 
 
@@ -57,12 +65,21 @@ def _summary(run):
     return {"status": "ran", "passed": len(tests) - len(failed), "total": len(tests), "failed": failed}
 
 
-class Toolbox:
-    """The tools for one candidate message. Keeps the calls made and the hint granted, if any."""
+def _words(text):
+    return " ".join(str(text or "").lower().split())
 
-    def __init__(self, session_id, meta, store, remaining):
+
+class Toolbox:
+    """The tools for one candidate message. Keeps the calls made and the hint granted, if any.
+
+    `said` holds the candidate's messages so far.
+    """
+
+    def __init__(self, session_id, meta, store, remaining, said=()):
         self.session_id, self.meta, self.store, self.remaining = session_id, meta, store, remaining
+        self.said = [_words(text) for text in said]
         self.calls = []
+        self.ending = False  # end_interview allowed the goodbye
         self.hint = None  # {level, used} once give_hint granted one
 
     def call(self, name, arguments):
@@ -70,7 +87,7 @@ class Toolbox:
         self.calls.append(name)
         handler = {"get_current_code": self.get_current_code, "run_tests": self.run_tests,
                    "get_failed_test": self.get_failed_test, "get_hint_budget": self.get_hint_budget,
-                   "give_hint": self.give_hint}.get(name)
+                   "give_hint": self.give_hint, "end_interview": self.end_interview}.get(name)
         started = time.monotonic()
         try:
             if not handler:
@@ -141,3 +158,17 @@ class Toolbox:
             self.hint = {"level": budget["nextLevel"], "used": budget["used"]}
         level = self.hint["level"]
         return {"granted": True, "level": level, "rule": policy.LEVEL_GUIDE[level]}
+
+    def end_interview(self, arguments):
+        """Checked here, so the model cannot close an interview early or fill in a complexity itself."""
+        for name in ("time_complexity", "memory_complexity"):
+            quote = _words(arguments.get(name))
+            if not quote or not any(quote in text for text in self.said):
+                return {"allowed": False, "note": f"The candidate has not said this {name.replace('_', ' ')}. Ask them for "
+                                                  "it, or copy their exact words if they did."}
+        run = self.run_tests({})
+        if run.get("status") != "ran" or not run["total"] or run["passed"] < run["total"]:
+            return {"allowed": False, "note": "Their current code does not pass all tests yet.", "run": run}
+        self.ending = True
+        return {"allowed": True, "note": "Say goodbye now: thank them, name one thing they did well, and end with "
+                                         "\"Good luck!\". Ask nothing. The interview closes after this reply."}

@@ -94,14 +94,16 @@ def blocked_messages(session_id):
 
 # --- replies and hints ---
 
-def save_reply(session_id, text, hint=None):
+def save_reply(session_id, text, hint=None, final=False):
     """Save the interviewer's message. `hint` is {level, used}, where `used` is the count it was granted at.
+    `final` marks the goodbye: the page ends the interview after it.
 
     The message, the hint count and the hint log are written together or not at
     all. Raises HintConflict if the count moved on, the cap is reached or the session ended.
     """
     created_at, message_id = now_ms(), uuid.uuid4().hex
-    chat = {"messageId": message_id, "role": "interviewer", "text": text, "createdAt": created_at}
+    chat = {"messageId": message_id, "role": "interviewer", "text": text, "createdAt": created_at,
+            **({"final": True} if final else {})}
     item = {"PK": _pk(session_id), "SK": f"CHAT#{created_at:013d}#{message_id}", **chat}
     table = _table()
     if not hint:
